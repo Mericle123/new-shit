@@ -14,15 +14,30 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        resValues = true
+    }
+
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.bookingphase.booking_phase"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    flavorDimensions += "experience"
+    productFlavors {
+        create("customer") {
+            dimension = "experience"
+            applicationIdSuffix = ".customer"
+            resValue("string", "app_name", "Athletic Commons")
+        }
+        create("admin") {
+            dimension = "experience"
+            applicationIdSuffix = ".admin"
+            resValue("string", "app_name", "Athletic Commons Admin")
+        }
     }
 
     buildTypes {

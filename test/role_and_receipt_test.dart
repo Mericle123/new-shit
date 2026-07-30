@@ -128,7 +128,9 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(const BookingApp());
+    await tester.pumpWidget(
+      const BookingApp(initialSession: AppSession.member()),
+    );
 
     await tester.tap(find.text('Profile'));
     await tester.pumpAndSettle();

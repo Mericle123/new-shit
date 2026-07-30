@@ -27,16 +27,25 @@ class AppSession {
     required this.role,
     required this.displayName,
     required this.email,
+    this.isGuest = false,
   });
+
+  const AppSession.guest()
+    : role = AppRole.user,
+      displayName = 'Guest',
+      email = '',
+      isGuest = true;
 
   const AppSession.member()
     : role = AppRole.user,
       displayName = 'Alex Thompson',
-      email = 'user@athleticcommons.app';
+      email = 'user@athleticcommons.app',
+      isGuest = false;
 
   final AppRole role;
   final String displayName;
   final String email;
+  final bool isGuest;
 }
 
 class RolePermissions {
@@ -100,6 +109,27 @@ class DemoAuthService {
   }
 }
 
+class AdminAuthService extends DemoAuthService {
+  const AdminAuthService();
+
+  @override
+  Future<AppSession> authenticate({
+    required String identifier,
+    required String password,
+  }) async {
+    final session = await super.authenticate(
+      identifier: identifier,
+      password: password,
+    );
+    if (session.role == AppRole.user) {
+      throw const AuthException(
+        'This account does not have access to the Athletic Commons Admin app.',
+      );
+    }
+    return session;
+  }
+}
+
 class AuthException implements Exception {
   const AuthException(this.message);
 
@@ -111,10 +141,12 @@ class LoginScreen extends StatefulWidget {
     super.key,
     required this.onAuthenticated,
     this.authService = const DemoAuthService(),
+    this.adminPortal = false,
   });
 
   final ValueChanged<AppSession> onAuthenticated;
   final DemoAuthService authService;
+  final bool adminPortal;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -323,10 +355,12 @@ class _LoginScreenState extends State<LoginScreen> {
                             child: AthleticCommonsLogo(size: 92),
                           ),
                           const SizedBox(height: 24),
-                          const Text(
-                            'Welcome back',
+                          Text(
+                            widget.adminPortal
+                                ? 'Admin access'
+                                : 'Welcome back',
                             textAlign: TextAlign.center,
-                            style: TextStyle(
+                            style: const TextStyle(
                               color: Color(0xFF17201C),
                               fontSize: 29,
                               height: 1.1,
@@ -335,10 +369,12 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ),
                           const SizedBox(height: 9),
-                          const Text(
-                            'Sign in to manage your bookings and Athletic Commons experience.',
+                          Text(
+                            widget.adminPortal
+                                ? 'Sign in to manage grounds, bookings, reports, and platform operations.'
+                                : 'Sign in to manage your bookings and Athletic Commons experience.',
                             textAlign: TextAlign.center,
-                            style: TextStyle(
+                            style: const TextStyle(
                               color: Color(0xFF69736F),
                               fontSize: 13.5,
                               height: 1.5,
@@ -373,9 +409,13 @@ class _LoginScreenState extends State<LoginScreen> {
                                 }
                                 return null;
                               },
-                              decoration: const InputDecoration(
-                                hintText: 'alex@example.com',
-                                prefixIcon: Icon(Icons.person_outline_rounded),
+                              decoration: InputDecoration(
+                                hintText: widget.adminPortal
+                                    ? 'admin@athleticcommons.app'
+                                    : 'alex@example.com',
+                                prefixIcon: const Icon(
+                                  Icons.person_outline_rounded,
+                                ),
                               ),
                             ),
                           ),
@@ -518,7 +558,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                 child: FittedBox(
                                   fit: BoxFit.scaleDown,
                                   child: Text(
-                                    'Secure access • Role detected automatically',
+                                    widget.adminPortal
+                                        ? 'Protected admin access • Role verified automatically'
+                                        : 'Secure access • Role detected automatically',
                                     style: TextStyle(
                                       color: Colors.grey.shade600,
                                       fontSize: 10.5,
@@ -535,6 +577,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               () => _showDemoAccess = !_showDemoAccess,
                             ),
                             onUse: _useDemoAccount,
+                            adminOnly: widget.adminPortal,
                           ),
                         ],
                       ),
@@ -624,11 +667,13 @@ class _DemoAccessCard extends StatelessWidget {
     required this.expanded,
     required this.onToggle,
     required this.onUse,
+    required this.adminOnly,
   });
 
   final bool expanded;
   final VoidCallback onToggle;
   final ValueChanged<String> onUse;
+  final bool adminOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -683,11 +728,12 @@ class _DemoAccessCard extends StatelessWidget {
                 children: [
                   const Divider(color: Color(0xFFC8E0D7), height: 1),
                   const SizedBox(height: 8),
-                  _DemoAccountRow(
-                    label: 'Member',
-                    identifier: 'user',
-                    onUse: onUse,
-                  ),
+                  if (!adminOnly)
+                    _DemoAccountRow(
+                      label: 'Member',
+                      identifier: 'user',
+                      onUse: onUse,
+                    ),
                   _DemoAccountRow(
                     label: 'Admin',
                     identifier: 'admin',

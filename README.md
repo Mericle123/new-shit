@@ -1,8 +1,12 @@
 # Athletic Commons
 
-Athletic Commons is a mobile-first Flutter application for discovering sports
-grounds and gyms, booking facilities, viewing confirmations and receipts, and
-managing the platform through role-based Admin and Super Admin portals.
+Athletic Commons is a mobile-first Flutter project that produces two separate
+applications:
+
+- **Athletic Commons** — a public customer app that opens directly to Home and
+  Explore without requiring an account.
+- **Athletic Commons Admin** — a protected operational app for Admin and Super
+  Admin accounts.
 
 The app follows the supplied Athletic Commons UI references and uses a shared
 green-and-white design system, Poppins typography, safe-area spacing, responsive
@@ -16,9 +20,10 @@ The mobile frontend and its local demonstration flows are complete and verified.
 | --- | --- |
 | Flutter dependencies | Resolved successfully |
 | Static code analysis | No issues found |
-| Automated tests | All 10 tests passed |
-| Android debug build | Successful |
-| Android release build | Successful with preview signing; not store-ready |
+| Automated tests | All 13 tests passed |
+| Customer Android debug build | Successful |
+| Admin Android debug build | Successful |
+| Android release builds | Preview signing only; not store-ready |
 | Android emulator check | App installed and opened on Android 15 / API 35 |
 | Android location permissions | Configured |
 | iOS location permission message | Configured |
@@ -27,25 +32,33 @@ The mobile frontend and its local demonstration flows are complete and verified.
 The generated Android app is available at:
 
 ```text
-build\app\outputs\flutter-apk\app-debug.apk
-build\app\outputs\flutter-apk\app-release.apk
+build\app\outputs\flutter-apk\app-customer-debug.apk
+build\app\outputs\flutter-apk\app-admin-debug.apk
 ```
 
 ## What is included
 
-### Member experience
+### Public customer experience
 
-- Secure-looking login form with validation, loading, disabled, and error states
-- Automatic role detection after login
+- Opens directly to the public Home and Explore experience
+- No login wall or account required
 - Home, Explore, Notifications, and Profile navigation
 - Search and local filtering for football, gym, basketball, tennis, and other sports
 - Real device location permission flow and nearby-ground filtering within 20 km
 - Ground and gym cards with detail and booking flows
 - Date, time, customer-information, payment, and confirmation screens
 - Notification center and Settings navigation
+- Public Profile page explaining the gradual customer-account rollout
+- Future member profile, Upcoming, History, receipts, and authentication are
+  preserved in the code for the account phase
+- Safe-area support for notches and dynamic-island style screens
+
+### Future member account experience
+
+- Secure login form with validation, loading, disabled, and error states
+- Automatic member-role detection after login
 - Profile Upcoming and History tabs
 - Clickable confirmation and receipt records with booking, user, payment, and notes
-- Safe-area support for notches and dynamic-island style screens
 
 ### Admin experience
 
@@ -95,14 +108,20 @@ Open PowerShell and enter:
 cd "C:\Users\ngawa\OneDrive\Desktop\Booking phase"
 flutter pub get
 flutter devices
-flutter run -d emulator-5554
+flutter run --flavor customer -t lib/main_customer.dart -d emulator-5554
 ```
 
 If a different Android device ID is shown by `flutter devices`, replace
 `emulator-5554` with that ID:
 
 ```powershell
-flutter run -d YOUR_DEVICE_ID
+flutter run --flavor customer -t lib/main_customer.dart -d YOUR_DEVICE_ID
+```
+
+Run the separate Admin app:
+
+```powershell
+flutter run --flavor admin -t lib/main_admin.dart -d emulator-5554
 ```
 
 You can also open the folder in Android Studio, start an Android emulator, select
@@ -114,7 +133,7 @@ Use the no-version-check form of the command:
 
 ```powershell
 flutter --no-version-check pub get
-flutter --no-version-check run -d emulator-5554
+flutter --no-version-check run --flavor customer -t lib/main_customer.dart -d emulator-5554
 ```
 
 If the packages are already cached and internet access is unavailable:
@@ -125,14 +144,17 @@ flutter --no-version-check pub get --offline
 
 ## Preview login accounts
 
-These accounts are built into the local preview authentication service.
-The role is detected from the account; the user does not select a role manually.
+The public customer app does not ask for a login. These accounts remain in the
+local preview authentication service for the Admin app and the future customer
+account phase. Roles are detected automatically.
 
 | Role | Username | Password | Opens |
 | --- | --- | --- | --- |
-| Member | `user` | `Athletic@123` | Member mobile app |
-| Admin | `admin` | `Athletic@123` | Admin portal |
-| Super Admin | `superadmin` | `Athletic@123` | Super Admin portal |
+| Member | `user` | `Athletic@123` | Future member-account mode |
+| Admin | `admin` | `Athletic@123` | Athletic Commons Admin |
+| Super Admin | `superadmin` | `Athletic@123` | Athletic Commons Admin |
+
+The Admin app rejects the Member preview account.
 
 Email aliases also work:
 
@@ -161,6 +183,10 @@ flutter --no-version-check test --reporter compact
 The tests cover:
 
 - Home-page structure and main member flow
+- Public customer startup without a login wall
+- Public customer Profile/account-rollout screen
+- Admin-only app authentication
+- Member accounts being rejected from the Admin app
 - Gym-card mobile layout
 - Nearby grounds remaining within the 20 km radius
 - Every Settings destination
@@ -177,51 +203,59 @@ The tests cover:
 ### Debug APK
 
 ```powershell
-flutter build apk --debug
+flutter build apk --debug --flavor customer -t lib/main_customer.dart
+flutter build apk --debug --flavor admin -t lib/main_admin.dart
 ```
 
-Output:
+Outputs:
 
 ```text
-build\app\outputs\flutter-apk\app-debug.apk
+build\app\outputs\flutter-apk\app-customer-debug.apk
+build\app\outputs\flutter-apk\app-admin-debug.apk
 ```
 
-Install it on the selected connected device:
+Install either application on the selected connected device:
 
 ```powershell
-flutter install -d emulator-5554
+flutter install --flavor customer -t lib/main_customer.dart -d emulator-5554
+flutter install --flavor admin -t lib/main_admin.dart -d emulator-5554
 ```
 
 ### Release APK
 
 ```powershell
-flutter build apk --release
+flutter build apk --release --flavor customer -t lib/main_customer.dart
+flutter build apk --release --flavor admin -t lib/main_admin.dart
 ```
 
 Do not distribute the release build until a private Android signing key,
 production application ID, final launcher icon, and release configuration have
 been added.
 
-The verified preview release APK is generated at:
+Preview release APKs are generated at:
 
 ```text
-build\app\outputs\flutter-apk\app-release.apk
+build\app\outputs\flutter-apk\app-customer-release.apk
+build\app\outputs\flutter-apk\app-admin-release.apk
 ```
 
 ## Run on iOS
 
-iOS builds must be performed on macOS:
+iOS builds must be performed on macOS. The two Flutter entry points are ready:
 
 ```bash
 flutter pub get
 cd ios
 pod install
 cd ..
-flutter run
+flutter run -t lib/main_customer.dart
+flutter run -t lib/main_admin.dart
 ```
 
 Open `ios/Runner.xcworkspace` in Xcode to configure the development team,
-bundle identifier, signing certificate, capabilities, and App Store settings.
+signing certificate, capabilities, and App Store settings. Before publishing
+two separate iOS apps, create Customer and Admin Xcode schemes with unique
+bundle identifiers.
 
 ## Location feature
 
@@ -244,7 +278,9 @@ The app already contains:
 
 ```text
 lib/
-  main.dart                         App entry, theme, session routing, member shell
+  main.dart                         Shared theme, session routing, and customer shell
+  main_customer.dart                Public customer app entry point
+  main_admin.dart                   Protected admin app entry point
   auth.dart                         Login, preview authentication, roles, permissions
   app_ui.dart                       Shared design tokens and reusable UI
   explore_screen.dart               Sports filters, nearby grounds, location
@@ -252,6 +288,7 @@ lib/
   gym_screen.dart                   Gym result cards and gym experience
   booking_screen.dart               Ground booking and confirmation flow
   notification_center_screen.dart   Member notifications
+  public_account_screen.dart        Public profile and gradual account-rollout page
   profile_screen.dart               Profile, settings, history, receipt details
   admin_portal.dart                 Admin and Super Admin experiences
 
@@ -265,6 +302,7 @@ test/
   nearby_radius_test.dart           20 km location test
   settings_routes_test.dart         Settings navigation test
   role_and_receipt_test.dart        Authentication, roles, guards, receipts
+  split_app_test.dart               Public customer and protected admin app tests
 ```
 
 ## Important production checklist
@@ -281,7 +319,7 @@ launch:
 - Connect password reset, account suspension, and admin actions to the backend
 - Generate and share real receipt files instead of preview feedback
 - Replace in-memory sample content with API data, loading, retry, and offline states
-- Configure a unique Android application ID and Android release signing
+- Replace the preview Android application IDs with final company-owned IDs and configure release signing
 - Set the final Android app name, launcher icon, and splash branding
 - Configure the iOS bundle ID, signing, capabilities, and App Store metadata
 - Test the iOS build on physical iPhones and current iOS versions
@@ -345,13 +383,13 @@ Android displays a temporary "not responding" message during a cold debug start:
 
 ## Verified baseline
 
-Last verified on **27 July 2026** using:
+Last verified on **30 July 2026** using:
 
 - Flutter 3.44.8 stable
 - Dart 3.12.2
 - Android 15 emulator (API 35)
 - `flutter analyze` with no issues
-- `flutter test` with all 10 tests passing
-- A successful fresh Android debug APK build
-- A successful 53.9 MB Android release APK build using preview signing
-- Successful APK installation and a rendered login screen with no Flutter crash
+- `flutter test` with all 13 tests passing
+- Successful, separately installable customer and admin Android builds
+- A public customer launch with no login wall
+- A protected admin launch with Admin and Super Admin role checks

@@ -7,9 +7,14 @@ import 'auth.dart';
 import 'explore_screen.dart';
 import 'notification_center_screen.dart';
 import 'profile_screen.dart';
+import 'public_account_screen.dart';
 import 'search_screen.dart';
 
 void main() {
+  runCustomerApplication();
+}
+
+void configureSystemUi() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(
@@ -22,17 +27,23 @@ void main() {
       systemNavigationBarDividerColor: Color(0xFFE0E5E2),
     ),
   );
-  runApp(const BookingApp(requireAuthentication: true));
+}
+
+void runCustomerApplication() {
+  configureSystemUi();
+  runApp(const BookingApp());
 }
 
 class BookingApp extends StatefulWidget {
   const BookingApp({
     super.key,
     this.requireAuthentication = false,
+    this.adminOnly = false,
     this.initialSession,
   });
 
   final bool requireAuthentication;
+  final bool adminOnly;
   final AppSession? initialSession;
 
   @override
@@ -48,7 +59,7 @@ class _BookingAppState extends State<BookingApp> {
     super.initState();
     _session =
         widget.initialSession ??
-        (widget.requireAuthentication ? null : const AppSession.member());
+        (widget.requireAuthentication ? null : const AppSession.guest());
   }
 
   void _authenticate(AppSession session) {
@@ -57,7 +68,11 @@ class _BookingAppState extends State<BookingApp> {
 
   void _signOut() {
     _navigatorKey.currentState?.popUntil((route) => route.isFirst);
-    setState(() => _session = null);
+    setState(
+      () => _session = widget.requireAuthentication
+          ? null
+          : const AppSession.guest(),
+    );
   }
 
   @override
@@ -65,7 +80,7 @@ class _BookingAppState extends State<BookingApp> {
     return MaterialApp(
       navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
-      title: 'Athletic Commons',
+      title: widget.adminOnly ? 'Athletic Commons Admin' : 'Athletic Commons',
       theme: ThemeData(
         useMaterial3: true,
         scaffoldBackgroundColor: appCanvas,
@@ -156,9 +171,17 @@ class _BookingAppState extends State<BookingApp> {
             ? LoginScreen(
                 key: const ValueKey('login'),
                 onAuthenticated: _authenticate,
+                authService: widget.adminOnly
+                    ? const AdminAuthService()
+                    : const DemoAuthService(),
+                adminPortal: widget.adminOnly,
               )
             : _session!.role == AppRole.user
-            ? HomeScreen(key: const ValueKey('member-home'), onLogout: _signOut)
+            ? HomeScreen(
+                key: const ValueKey('member-home'),
+                session: _session!,
+                onLogout: _signOut,
+              )
             : AdminPortal(
                 key: ValueKey('admin-${_session!.role.name}'),
                 session: _session!,
@@ -170,8 +193,9 @@ class _BookingAppState extends State<BookingApp> {
 }
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, this.onLogout});
+  const HomeScreen({super.key, required this.session, this.onLogout});
 
+  final AppSession session;
   final VoidCallback? onLogout;
 
   @override
@@ -296,6 +320,9 @@ class _HomeScreenState extends State<HomeScreen> {
       return NotificationCenterScreen(onNavigate: _selectTab);
     }
     if (_selectedIndex == 3) {
+      if (widget.session.isGuest) {
+        return PublicAccountScreen(onNavigate: _selectTab);
+      }
       return ProfileScreen(onNavigate: _selectTab, onLogout: widget.onLogout);
     }
 
@@ -321,6 +348,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   width: designWidth,
                   height: designHeight,
                   child: _HomeCanvas(
+                    isGuest: widget.session.isGuest,
                     onSportSelected: _openHomeSport,
                     onSearch: _openSearch,
                     onSeeDeals: _openDeals,
@@ -339,6 +367,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
 class _HomeCanvas extends StatelessWidget {
   const _HomeCanvas({
+    required this.isGuest,
     required this.onSportSelected,
     required this.onSearch,
     required this.onSeeDeals,
@@ -346,6 +375,7 @@ class _HomeCanvas extends StatelessWidget {
     required this.onSettings,
   });
 
+  final bool isGuest;
   final ValueChanged<int> onSportSelected;
   final VoidCallback onSearch;
   final VoidCallback onSeeDeals;
@@ -382,17 +412,27 @@ class _HomeCanvas extends StatelessWidget {
                 shape: BoxShape.circle,
                 border: Border.all(color: Colors.white, width: 1.2),
               ),
-              child: const ClipOval(
-                child: _ReferenceCrop(source: Rect.fromLTWH(130, 180, 56, 58)),
+              child: ClipOval(
+                child: isGuest
+                    ? const ColoredBox(
+                        color: Color(0xFF10A878),
+                        child: Padding(
+                          padding: EdgeInsets.all(6),
+                          child: AthleticCommonsLogo(size: 44),
+                        ),
+                      )
+                    : const _ReferenceCrop(
+                        source: Rect.fromLTWH(130, 180, 56, 58),
+                      ),
               ),
             ),
           ),
-          const Positioned(
+          Positioned(
             left: 94,
             top: 48,
             child: Text(
-              'Good Morning Alex!',
-              style: TextStyle(
+              isGuest ? 'Welcome!' : 'Good Morning Alex!',
+              style: const TextStyle(
                 color: Color(0xFFD4EDE6),
                 fontSize: 14,
                 height: 1.2,

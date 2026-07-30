@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:booking_phase/auth.dart';
 import 'package:booking_phase/main.dart';
 
 void main() {
@@ -10,7 +11,9 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const BookingApp());
+    await tester.pumpWidget(
+      const BookingApp(initialSession: AppSession.member()),
+    );
     await tester.pumpAndSettle();
 
     expect(find.text('Good Morning Alex!'), findsOneWidget);
