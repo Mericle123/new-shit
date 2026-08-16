@@ -2,11 +2,26 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_ui.dart';
+import 'auth.dart';
+import 'data/app_backend.dart';
+import 'data/app_scope.dart';
+
+String _profileDate(DateTime value) =>
+    '${value.year}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}';
+
+String _profileTime(DateTime value) =>
+    '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
 
 class ProfileScreen extends StatelessWidget {
-  const ProfileScreen({super.key, required this.onNavigate, this.onLogout});
+  const ProfileScreen({
+    super.key,
+    required this.onNavigate,
+    required this.session,
+    this.onLogout,
+  });
 
   final ValueChanged<int> onNavigate;
+  final AppSession session;
   final VoidCallback? onLogout;
 
   @override
@@ -24,6 +39,7 @@ class ProfileScreen extends StatelessWidget {
                     builder: (_) => SettingsScreen(
                       onNavigate: onNavigate,
                       onLogout: onLogout,
+                      session: session,
                     ),
                     settings: const RouteSettings(name: 'profile-settings'),
                   ),
@@ -33,10 +49,10 @@ class ProfileScreen extends StatelessWidget {
             Expanded(
               child: SingleChildScrollView(
                 physics: const BouncingScrollPhysics(),
-                child: const SizedBox(
+                child: SizedBox(
                   width: 390,
                   height: 1140,
-                  child: _ProfileContent(),
+                  child: _ProfileContent(session: session),
                 ),
               ),
             ),
@@ -48,10 +64,16 @@ class ProfileScreen extends StatelessWidget {
 }
 
 class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key, required this.onNavigate, this.onLogout});
+  const SettingsScreen({
+    super.key,
+    required this.onNavigate,
+    this.onLogout,
+    this.session = const AppSession.member(),
+  });
 
   final ValueChanged<int> onNavigate;
   final VoidCallback? onLogout;
+  final AppSession session;
 
   void _navigateToTab(BuildContext context, int index) {
     Navigator.of(context).popUntil((route) => route.isFirst);
@@ -64,6 +86,7 @@ class SettingsScreen extends StatelessWidget {
         builder: (_) => _SettingsDetailScreen(
           destination: destination,
           onNavigate: onNavigate,
+          session: session,
         ),
       ),
     );
@@ -188,7 +211,8 @@ class _ProfileHeader extends StatelessWidget {
       child: Row(
         children: [
           IconButton(
-            onPressed: () {},
+            tooltip: 'Open settings',
+            onPressed: onSettings,
             padding: const EdgeInsets.only(left: 14),
             icon: const Icon(
               Icons.menu_rounded,
@@ -275,7 +299,9 @@ class _SettingsHeader extends StatelessWidget {
 }
 
 class _ProfileContent extends StatefulWidget {
-  const _ProfileContent();
+  const _ProfileContent({required this.session});
+
+  final AppSession session;
 
   @override
   State<_ProfileContent> createState() => _ProfileContentState();
@@ -283,9 +309,39 @@ class _ProfileContent extends StatefulWidget {
 
 class _ProfileContentState extends State<_ProfileContent> {
   int _selectedBookingTab = 0;
+  List<BookingRecord>? _bookings;
+  Object? _bookingError;
+  var _loaded = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_loaded) return;
+    _loaded = true;
+    if (AppScope.of(context).isProduction) _loadBookings();
+  }
+
+  Future<void> _loadBookings() async {
+    try {
+      final bookings = await AppScope.of(context).getMyBookings();
+      if (mounted) setState(() => _bookings = bookings);
+    } catch (error) {
+      if (mounted) setState(() => _bookingError = error);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final production = AppScope.of(context).isProduction;
+    final bookingCount = production ? (_bookings?.length ?? 0) : 42;
+    final totalHours = production
+        ? (_bookings?.fold<int>(
+                0,
+                (total, booking) =>
+                    total + booking.endsAt.difference(booking.startsAt).inHours,
+              ) ??
+              0)
+        : 128;
     return Stack(
       children: [
         const Positioned.fill(child: ColoredBox(color: Color(0xFFF6F8FA))),
@@ -332,12 +388,12 @@ class _ProfileContentState extends State<_ProfileContent> {
             ),
           ),
         ),
-        const Positioned(
+        Positioned(
           top: 161,
           left: 0,
           right: 0,
           child: Text(
-            'Alex Thompson',
+            widget.session.displayName,
             textAlign: TextAlign.center,
             style: TextStyle(
               color: Color(0xFF202422),
@@ -347,21 +403,21 @@ class _ProfileContentState extends State<_ProfileContent> {
             ),
           ),
         ),
-        const Positioned(
+        Positioned(
           top: 210,
           left: 16,
           child: _StatCard(
             icon: Icons.event_available_outlined,
-            value: '42',
+            value: '$bookingCount',
             label: 'BOOKINGS',
           ),
         ),
-        const Positioned(
+        Positioned(
           top: 210,
           right: 16,
           child: _StatCard(
             icon: Icons.schedule_rounded,
-            value: '128',
+            value: '$totalHours',
             label: 'TOTAL HOURS',
           ),
         ),
@@ -396,13 +452,21 @@ class _ProfileContentState extends State<_ProfileContent> {
               );
             },
             child: _selectedBookingTab == 0
-                ? const _ProfileBookingList(
+                ? _ProfileBookingList(
                     key: ValueKey('upcoming'),
                     history: false,
+                    backendRecords: production ? _bookings : null,
+                    useBackend: production,
+                    error: _bookingError,
+                    onRetry: _loadBookings,
                   )
-                : const _ProfileBookingList(
+                : _ProfileBookingList(
                     key: ValueKey('history'),
                     history: true,
+                    backendRecords: production ? _bookings : null,
+                    useBackend: production,
+                    error: _bookingError,
+                    onRetry: _loadBookings,
                   ),
           ),
         ),
@@ -441,15 +505,70 @@ class _ProfileContentState extends State<_ProfileContent> {
 }
 
 class _ProfileBookingList extends StatelessWidget {
-  const _ProfileBookingList({super.key, required this.history});
+  const _ProfileBookingList({
+    super.key,
+    required this.history,
+    required this.useBackend,
+    required this.backendRecords,
+    required this.error,
+    required this.onRetry,
+  });
 
   final bool history;
+  final bool useBackend;
+  final List<BookingRecord>? backendRecords;
+  final Object? error;
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
-    final records = history
+    if (useBackend && error != null) {
+      return SizedBox(
+        width: 356,
+        child: Column(
+          children: [
+            Text(error.toString(), textAlign: TextAlign.center),
+            TextButton(onPressed: onRetry, child: const Text('Try again')),
+          ],
+        ),
+      );
+    }
+    if (useBackend && backendRecords == null) {
+      return const SizedBox(
+        width: 356,
+        height: 120,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    final records = useBackend
+        ? backendRecords!
+              .where(
+                (booking) => history
+                    ? !{
+                        BookingStatus.pending,
+                        BookingStatus.confirmed,
+                      }.contains(booking.status)
+                    : {
+                        BookingStatus.pending,
+                        BookingStatus.confirmed,
+                      }.contains(booking.status),
+              )
+              .map(_MemberBookingRecord.fromBackend)
+              .toList()
+        : history
         ? _MemberBookingRecord.historyRecords
         : _MemberBookingRecord.upcomingRecords;
+    if (records.isEmpty) {
+      return SizedBox(
+        width: 356,
+        height: 110,
+        child: Center(
+          child: Text(
+            history ? 'No past bookings yet.' : 'No upcoming bookings.',
+          ),
+        ),
+      );
+    }
     return Column(
       children: List.generate(records.length * 2 - 1, (index) {
         if (index.isOdd) {
@@ -470,17 +589,19 @@ class _ProfileBookingList extends StatelessWidget {
   }
 }
 
-enum _MemberBookingState { confirmed, completed }
+enum _MemberBookingState { confirmed, completed, cancelled }
 
 extension on _MemberBookingState {
   String get label => switch (this) {
     _MemberBookingState.confirmed => 'CONFIRMED',
     _MemberBookingState.completed => 'COMPLETED',
+    _MemberBookingState.cancelled => 'CANCELLED',
   };
 
   Color get color => switch (this) {
     _MemberBookingState.confirmed => const Color(0xFF007B57),
     _MemberBookingState.completed => const Color(0xFF5C6A63),
+    _MemberBookingState.cancelled => const Color(0xFFB72A2A),
   };
 }
 
@@ -500,6 +621,7 @@ class _MemberBookingRecord {
     required this.paymentMethod,
     required this.notes,
     this.featured = false,
+    this.backendId,
   });
 
   final Rect imageSource;
@@ -516,6 +638,35 @@ class _MemberBookingRecord {
   final String paymentMethod;
   final String notes;
   final bool featured;
+  final String? backendId;
+
+  factory _MemberBookingRecord.fromBackend(BookingRecord booking) {
+    return _MemberBookingRecord(
+      imageSource: const Rect.fromLTWH(87, 674, 128, 143),
+      sport: booking.sport.toUpperCase(),
+      area: booking.resourceName.toUpperCase(),
+      venue: booking.venueName,
+      date: _profileDate(booking.startsAt),
+      time:
+          '${_profileTime(booking.startsAt)} – ${_profileTime(booking.endsAt)}',
+      location: booking.location,
+      reference: booking.reference,
+      status: switch (booking.status) {
+        BookingStatus.completed => _MemberBookingState.completed,
+        BookingStatus.cancelled ||
+        BookingStatus.rejected ||
+        BookingStatus.noShow => _MemberBookingState.cancelled,
+        _ => _MemberBookingState.confirmed,
+      },
+      amount: booking.amount,
+      transaction: booking.paymentStatus == 'paid'
+          ? 'Payment recorded'
+          : 'Payment due at venue',
+      paymentMethod: booking.paymentStatus,
+      notes: booking.notes ?? 'No booking notes were added.',
+      backendId: booking.id,
+    );
+  }
 
   static const upcomingRecords = [
     _MemberBookingRecord(
@@ -1052,7 +1203,22 @@ class _BookingRecordDetailScreen extends StatelessWidget {
       ),
     );
     if (confirmed == true && context.mounted) {
-      _showFeedback(context, 'Cancellation review opened securely.');
+      final id = record.backendId;
+      if (id == null) {
+        _showFeedback(context, 'Preview cancellation completed.');
+        return;
+      }
+      try {
+        await AppScope.of(
+          context,
+        ).cancelBooking(id, reason: 'Cancelled by customer');
+        if (context.mounted) {
+          _showFeedback(context, 'Booking cancelled successfully.');
+          Navigator.of(context).pop();
+        }
+      } catch (error) {
+        if (context.mounted) _showFeedback(context, error.toString());
+      }
     }
   }
 
@@ -1521,7 +1687,7 @@ class _MembershipRow extends StatelessWidget {
       scrollDirection: Axis.horizontal,
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.only(left: 17, right: 17),
-      children: const [
+      children: [
         _MembershipCard(
           imageSource: Rect.fromLTWH(87, 1098, 278, 160),
           name: 'Express Fitness',
@@ -1529,8 +1695,11 @@ class _MembershipRow extends StatelessWidget {
           price: '\$4500',
           suffix: '/Month',
           rating: '4.9',
+          onView: () => ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Venue details opened.')),
+          ),
         ),
-        SizedBox(width: 17),
+        const SizedBox(width: 17),
         _MembershipCard(
           imageSource: Rect.fromLTWH(383, 1098, 77, 160),
           name: 'Shuttle Club',
@@ -1538,6 +1707,9 @@ class _MembershipRow extends StatelessWidget {
           price: '\$28',
           suffix: '/hr',
           rating: '4.8',
+          onView: () => ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Venue details opened.')),
+          ),
         ),
       ],
     );
@@ -1552,6 +1724,7 @@ class _MembershipCard extends StatelessWidget {
     required this.price,
     required this.suffix,
     required this.rating,
+    required this.onView,
   });
 
   final Rect imageSource;
@@ -1560,6 +1733,7 @@ class _MembershipCard extends StatelessWidget {
   final String price;
   final String suffix;
   final String rating;
+  final VoidCallback onView;
 
   @override
   Widget build(BuildContext context) {
@@ -1674,7 +1848,7 @@ class _MembershipCard extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       FilledButton(
-                        onPressed: () {},
+                        onPressed: onView,
                         style: FilledButton.styleFrom(
                           backgroundColor: const Color(0xFF007B57),
                           minimumSize: const Size(69, 37),
@@ -1851,16 +2025,20 @@ class _SettingsDetailScreen extends StatefulWidget {
   const _SettingsDetailScreen({
     required this.destination,
     required this.onNavigate,
+    required this.session,
   });
 
   final _SettingsDestination destination;
   final ValueChanged<int> onNavigate;
+  final AppSession session;
 
   @override
   State<_SettingsDetailScreen> createState() => _SettingsDetailScreenState();
 }
 
 class _SettingsDetailScreenState extends State<_SettingsDetailScreen> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _phoneController;
   bool _bookingUpdates = true;
   bool _reminders = true;
   bool _offers = false;
@@ -1869,6 +2047,20 @@ class _SettingsDetailScreenState extends State<_SettingsDetailScreen> {
   bool _biometrics = true;
   bool _twoStep = false;
   bool _loginAlerts = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.session.displayName);
+    _phoneController = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _phoneController.dispose();
+    super.dispose();
+  }
 
   String get _title => switch (widget.destination) {
     _SettingsDestination.personalInformation => 'Personal Information',
@@ -1942,6 +2134,53 @@ class _SettingsDetailScreenState extends State<_SettingsDetailScreen> {
       );
   }
 
+  Future<void> _saveProfile() async {
+    final name = _nameController.text.trim();
+    if (name.length < 2) {
+      _showSaved('Enter your full name before saving.');
+      return;
+    }
+    final backend = AppScope.maybeOf(context);
+    if (backend?.isProduction == true) {
+      try {
+        await backend!.updateProfile(
+          displayName: name,
+          phone: _phoneController.text,
+        );
+      } catch (error) {
+        if (mounted) _showSaved(error.toString());
+        return;
+      }
+    }
+    if (mounted) _showSaved('Personal information saved');
+  }
+
+  Future<void> _savePreferences(String message) async {
+    final backend = AppScope.maybeOf(context);
+    if (backend?.isProduction == true) {
+      try {
+        await backend!.updateProfile(
+          displayName: widget.session.displayName,
+          preferences: {
+            'booking_updates': _bookingUpdates,
+            'reminders': _reminders,
+            'offers': _offers,
+            'newsletter': _newsletter,
+            'weekly_summary': _weeklySummary,
+            'login_alerts': _loginAlerts,
+          },
+        );
+      } catch (error) {
+        if (mounted) _showSaved(error.toString());
+        return;
+      }
+    }
+    if (mounted) _showSaved(message);
+  }
+
+  // Retained only for the supplied prototype reference; no card data is shown
+  // or collected until a PCI-compliant payment provider is integrated.
+  // ignore: unused_element
   Future<void> _showAddPayment() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -2047,31 +2286,32 @@ class _SettingsDetailScreenState extends State<_SettingsDetailScreen> {
   List<Widget> _buildContent() {
     return switch (widget.destination) {
       _SettingsDestination.personalInformation => [
-        const _DetailSectionCard(
+        _DetailSectionCard(
           title: 'Your details',
           child: Column(
             children: [
               _LabeledTextField(
                 label: 'FULL NAME',
-                hint: 'Alex Thompson',
-                initialValue: 'Alex Thompson',
+                hint: 'Your full name',
+                controller: _nameController,
               ),
-              SizedBox(height: 14),
+              const SizedBox(height: 14),
               _LabeledTextField(
                 label: 'EMAIL ADDRESS',
-                hint: 'alex@example.com',
-                initialValue: 'alex@example.com',
+                hint: widget.session.email,
+                initialValue: widget.session.email,
                 keyboardType: TextInputType.emailAddress,
+                enabled: false,
               ),
-              SizedBox(height: 14),
+              const SizedBox(height: 14),
               _LabeledTextField(
                 label: 'PHONE NUMBER',
                 hint: '+975 17 000 000',
-                initialValue: '+975 17 000 000',
+                controller: _phoneController,
                 keyboardType: TextInputType.phone,
               ),
-              SizedBox(height: 14),
-              _LabeledTextField(
+              const SizedBox(height: 14),
+              const _LabeledTextField(
                 label: 'HOME AREA',
                 hint: 'Thimphu',
                 initialValue: 'Thimphu',
@@ -2079,36 +2319,15 @@ class _SettingsDetailScreenState extends State<_SettingsDetailScreen> {
             ],
           ),
         ),
-        _SaveButton(
-          label: 'Save changes',
-          onPressed: () => _showSaved('Personal information saved'),
-        ),
+        _SaveButton(label: 'Save changes', onPressed: _saveProfile),
       ],
-      _SettingsDestination.payments => [
+      _SettingsDestination.payments => const [
         _DetailSectionCard(
-          title: 'Saved methods',
-          child: Column(
-            children: [
-              const _PaymentMethodTile(),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: _showAddPayment,
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(double.infinity, 49),
-                  side: const BorderSide(color: Color(0xFFB9D8CD)),
-                ),
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Add payment method'),
-              ),
-            ],
-          ),
-        ),
-        const _DetailSectionCard(
-          title: 'Payout account',
+          title: 'Payment methods',
           child: _ActionSettingTile(
-            icon: Icons.account_balance_outlined,
-            title: 'Bank of Bhutan',
-            subtitle: 'Savings •••• 8432',
+            icon: Icons.storefront_outlined,
+            title: 'Pay at venue',
+            subtitle: 'Online payments are not enabled for this release.',
           ),
         ),
       ],
@@ -2182,7 +2401,7 @@ class _SettingsDetailScreenState extends State<_SettingsDetailScreen> {
         ),
         _SaveButton(
           label: 'Save notification settings',
-          onPressed: () => _showSaved('Notification settings saved'),
+          onPressed: () => _savePreferences('Notification settings saved'),
         ),
       ],
       _SettingsDestination.emailPreferences => [
@@ -2218,7 +2437,7 @@ class _SettingsDetailScreenState extends State<_SettingsDetailScreen> {
         ),
         _SaveButton(
           label: 'Save email preferences',
-          onPressed: () => _showSaved('Email preferences saved'),
+          onPressed: () => _savePreferences('Email preferences saved'),
         ),
       ],
       _SettingsDestination.howItWorks => [
@@ -2358,7 +2577,7 @@ class _SettingsDetailScreenState extends State<_SettingsDetailScreen> {
         _LegalSection(
           title: 'Your choices',
           body:
-              'You can update profile details and communication preferences from Settings. Payment information is handled through secure payment services.',
+              'You can update profile details and communication preferences from Settings. Athletic Commons does not collect card details; current bookings are paid directly at the venue.',
         ),
       ],
     };
@@ -2657,17 +2876,21 @@ class _LabeledTextField extends StatelessWidget {
     required this.label,
     required this.hint,
     this.initialValue,
+    this.controller,
     this.keyboardType,
     this.obscureText = false,
     this.maxLines = 1,
+    this.enabled = true,
   });
 
   final String label;
   final String hint;
   final String? initialValue;
+  final TextEditingController? controller;
   final TextInputType? keyboardType;
   final bool obscureText;
   final int maxLines;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -2685,7 +2908,9 @@ class _LabeledTextField extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         TextFormField(
-          initialValue: initialValue,
+          initialValue: controller == null ? initialValue : null,
+          controller: controller,
+          enabled: enabled,
           keyboardType: keyboardType,
           obscureText: obscureText,
           maxLines: obscureText ? 1 : maxLines,
@@ -2721,6 +2946,8 @@ class _SaveButton extends StatelessWidget {
   }
 }
 
+// Visual reference for a future tokenized payment-provider integration.
+// ignore: unused_element
 class _PaymentMethodTile extends StatelessWidget {
   const _PaymentMethodTile();
 

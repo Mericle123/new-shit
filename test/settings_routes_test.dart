@@ -18,7 +18,7 @@ void main() {
 
     const routes = <String, String>{
       'Personal Information': 'Save changes',
-      'Payments & Payouts': 'Saved methods',
+      'Payments & Payouts': 'Payment methods',
       'Security': 'Sign-in security',
       'Push Notifications': 'Booking updates',
       'Email Preferences': 'Community newsletter',

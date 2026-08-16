@@ -1,0 +1,16 @@
+{
+  "name": "athletic-commons-api",
+  "private": true,
+  "scripts": {
+    "check": "tsc --noEmit",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:local": "wrangler d1 migrations apply athletic-commons --local",
+    "db:remote": "wrangler d1 migrations apply athletic-commons --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260813.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.123.0"
+  }
+}

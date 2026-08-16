@@ -4,22 +4,16 @@ import 'app_ui.dart';
 import 'auth.dart';
 
 class PublicAccountScreen extends StatelessWidget {
-  const PublicAccountScreen({super.key, required this.onNavigate});
+  const PublicAccountScreen({
+    super.key,
+    required this.onNavigate,
+    required this.onSignIn,
+    required this.onSignUp,
+  });
 
   final ValueChanged<int> onNavigate;
-
-  void _showLaunchNotice(BuildContext context) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text(
-            'We will add secure customer accounts in the next release.',
-          ),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-  }
+  final VoidCallback onSignIn;
+  final VoidCallback onSignUp;
 
   @override
   Widget build(BuildContext context) {
@@ -93,7 +87,7 @@ class PublicAccountScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 18),
                         const Text(
-                          'Customer accounts\nare coming soon',
+                          'Your bookings,\nwherever you play',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             color: Colors.white,
@@ -105,7 +99,7 @@ class PublicAccountScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 10),
                         Text(
-                          'For now, you can explore venues, compare facilities, and complete guest booking details without creating an account.',
+                          'Create a secure account to keep confirmations, receipts, and preferences together. Browsing stays open to everyone.',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             color: Colors.white.withValues(alpha: 0.82),
@@ -118,7 +112,7 @@ class PublicAccountScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 22),
                   const Text(
-                    'COMING WITH ACCOUNTS',
+                    'WITH YOUR ACCOUNT',
                     style: TextStyle(
                       color: Color(0xFF69736F),
                       fontSize: 11,
@@ -150,18 +144,18 @@ class PublicAccountScreen extends StatelessWidget {
                   SizedBox(
                     height: 52,
                     child: FilledButton.icon(
-                      onPressed: () => onNavigate(1),
-                      icon: const Icon(Icons.explore_outlined),
-                      label: const Text('Continue exploring'),
+                      onPressed: onSignUp,
+                      icon: const Icon(Icons.person_add_alt_1_outlined),
+                      label: const Text('Create an account'),
                     ),
                   ),
                   const SizedBox(height: 10),
                   SizedBox(
                     height: 48,
                     child: OutlinedButton.icon(
-                      onPressed: () => _showLaunchNotice(context),
-                      icon: const Icon(Icons.notifications_none_rounded),
-                      label: const Text('Account launch updates'),
+                      onPressed: onSignIn,
+                      icon: const Icon(Icons.login_rounded),
+                      label: const Text('Sign in'),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: appGreen,
                         side: const BorderSide(color: Color(0xFFB9D8CD)),
@@ -170,6 +164,11 @@ class PublicAccountScreen extends StatelessWidget {
                         ),
                       ),
                     ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextButton(
+                    onPressed: () => onNavigate(1),
+                    child: const Text('Continue exploring'),
                   ),
                 ],
               ),

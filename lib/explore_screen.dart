@@ -3,6 +3,7 @@ import 'package:geolocator/geolocator.dart';
 
 import 'app_ui.dart';
 import 'booking_screen.dart';
+import 'data/app_scope.dart';
 import 'gym_screen.dart';
 import 'search_screen.dart';
 
@@ -11,6 +12,21 @@ Widget buildExploreCategoryScreen(
   int categoryIndex,
   ValueChanged<int> onNavigate,
 ) {
+  if (AppScope.of(navigationContext).isProduction) {
+    const sports = [
+      'Football',
+      'Basketball',
+      'Tennis',
+      'Badminton',
+      'Gym',
+      'Swimming',
+    ];
+    final sport = sports[categoryIndex.clamp(0, sports.length - 1)];
+    return VenueSearchScreen(
+      onNavigate: onNavigate,
+      initialFilters: VenueFilter(sport: sport),
+    );
+  }
   return switch (categoryIndex) {
     0 => FootballResultsScreen(onNavigate: onNavigate),
     1 => CategoryResultsScreen(
@@ -116,8 +132,9 @@ class _ExploreScreenState extends State<ExploreScreen> {
   void _openCollection(BuildContext context, VenueCollectionKind kind) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            VenueCollectionScreen(kind: kind, onNavigate: widget.onNavigate),
+        builder: (_) => AppScope.of(context).isProduction
+            ? VenueSearchScreen(onNavigate: widget.onNavigate)
+            : VenueCollectionScreen(kind: kind, onNavigate: widget.onNavigate),
       ),
     );
   }
@@ -193,12 +210,20 @@ class _ExploreScreenState extends State<ExploreScreen> {
       });
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => NearbyGroundsScreen(
-            userLatitude: position.latitude,
-            userLongitude: position.longitude,
-            radiusKm: 20,
-            onNavigate: widget.onNavigate,
-          ),
+          builder: (_) => AppScope.of(context).isProduction
+              ? VenueSearchScreen(
+                  userLatitude: position.latitude,
+                  userLongitude: position.longitude,
+                  radiusKm: 20,
+                  initialFilters: const VenueFilter(maxDistance: 20),
+                  onNavigate: widget.onNavigate,
+                )
+              : NearbyGroundsScreen(
+                  userLatitude: position.latitude,
+                  userLongitude: position.longitude,
+                  radiusKm: 20,
+                  onNavigate: widget.onNavigate,
+                ),
         ),
       );
     } catch (_) {

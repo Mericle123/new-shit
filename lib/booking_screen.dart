@@ -1,39 +1,224 @@
 import 'package:flutter/material.dart';
 
 import 'app_ui.dart';
+import 'data/app_backend.dart';
+import 'data/app_scope.dart';
+
+const _months = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+const _weekdays = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+];
+
+String _monthYear(DateTime date) => '${_months[date.month - 1]} ${date.year}';
+
+String _longDate(DateTime date) =>
+    '${_weekdays[date.weekday - 1]}, ${_months[date.month - 1]} ${date.day}, ${date.year}';
+
+String _clock(DateTime date) {
+  final hour = date.hour == 0
+      ? 12
+      : (date.hour > 12 ? date.hour - 12 : date.hour);
+  final minute = date.minute.toString().padLeft(2, '0');
+  return '$hour:$minute ${date.hour >= 12 ? 'PM' : 'AM'}';
+}
+
+String _compactTimeRange(DateTime start, DateTime end) =>
+    '${_clock(start)} -\n${_clock(end)}';
+
+String _timeSummary(DateTime start, DateTime end) {
+  final minutes = end.difference(start).inMinutes;
+  return '${_clock(start)} - ${_clock(end)} ($minutes mins)';
+}
+
+String _money(double amount, String currency) =>
+    '$currency ${amount.toStringAsFixed(2)}';
 
 class BookingScreen extends StatefulWidget {
-  const BookingScreen({super.key, required this.onNavigate});
+  const BookingScreen({
+    super.key,
+    required this.onNavigate,
+    this.venueSlug = 'grand-slam-indoor-court',
+  });
 
   final ValueChanged<int> onNavigate;
+  final String venueSlug;
 
   @override
   State<BookingScreen> createState() => _BookingScreenState();
 }
 
 class _BookingScreenState extends State<BookingScreen> {
+  final _nameController = TextEditingController();
+  final _emailController = TextEditingController();
+  final _phoneController = TextEditingController();
   int _selectedDuration = 60;
-  String _selectedTime = '11:00 - 12:00\nPM';
+  late DateTime _selectedDate;
+  VenueRecord? _venue;
+  List<AvailabilitySlot> _slots = const [];
+  AvailabilitySlot? _selectedSlot;
+  Object? _loadError;
+  var _loading = true;
+  var _initialized = false;
 
-  void _openDatePicker() {
-    showModalBottomSheet<void>(
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
+    final production = AppScope.of(context).isProduction;
+    final now = DateTime.now();
+    _selectedDate = production
+        ? DateTime(now.year, now.month, now.day + 1)
+        : DateTime(2024, 5, 17);
+    if (!production) {
+      _nameController.text = 'Alex Thompson';
+      _emailController.text = 'user@athleticcommons.app';
+      _phoneController.text = '+975 17123456';
+    }
+    _loadVenueAndAvailability();
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _emailController.dispose();
+    _phoneController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadVenueAndAvailability() async {
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+    try {
+      final backend = AppScope.of(context);
+      final venue = _venue ?? await backend.venueBySlug(widget.venueSlug);
+      final slots = await backend.getAvailability(
+        resourceId: venue.resourceId,
+        serviceId: venue.serviceId,
+        date: _selectedDate,
+        durationMinutes: _selectedDuration,
+      );
+      if (!mounted) return;
+      setState(() {
+        _venue = venue;
+        _slots = slots;
+        _selectedSlot = slots.firstOrNull;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = error;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _openDatePicker() async {
+    final now = DateTime.now();
+    final preview = !AppScope.of(context).isProduction;
+    final selected = await showDatePicker(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => const _BookingDateSheet(),
+      initialDate: _selectedDate,
+      firstDate: preview
+          ? DateTime(2024)
+          : DateTime(now.year, now.month, now.day),
+      lastDate: DateTime(now.year + 2, 12, 31),
+      helpText: 'Select booking date',
     );
+    if (selected == null || !mounted) return;
+    setState(() => _selectedDate = selected);
+    await _loadVenueAndAvailability();
   }
 
   void _openPayment() {
+    final venue = _venue;
+    final slot = _selectedSlot;
+    final name = _nameController.text.trim();
+    final email = _emailController.text.trim();
+    if (venue == null || slot == null) {
+      _showError('Choose an available time before continuing.');
+      return;
+    }
+    if (name.length < 2 || !email.contains('@')) {
+      _showError('Enter your full name and a valid email address.');
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ConfirmPayScreen(onNavigate: widget.onNavigate),
+        builder: (_) => ConfirmPayScreen(
+          onNavigate: widget.onNavigate,
+          venue: venue,
+          request: BookingRequest(
+            venueId: venue.id,
+            resourceId: venue.resourceId,
+            serviceId: venue.serviceId,
+            startsAt: slot.startsAt,
+            endsAt: slot.endsAt,
+            customerName: name,
+            customerEmail: email,
+            customerPhone: _phoneController.text.trim(),
+          ),
+        ),
       ),
     );
   }
 
+  void _showError(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_loading && _venue == null) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (_loadError != null && _venue == null) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.cloud_off_outlined, size: 44),
+                const SizedBox(height: 12),
+                Text(_loadError.toString(), textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: _loadVenueAndAvailability,
+                  child: const Text('Try again'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final venue = _venue!;
     return Scaffold(
       backgroundColor: const Color(0xFFF6F8FA),
       bottomNavigationBar: _BookingBottomBar(onNavigate: widget.onNavigate),
@@ -48,13 +233,21 @@ class _BookingScreenState extends State<BookingScreen> {
                   width: 390,
                   height: 1295,
                   child: _CourtBookingContent(
+                    venue: venue,
+                    selectedDate: _selectedDate,
+                    slots: _slots,
+                    loadingSlots: _loading,
                     selectedDuration: _selectedDuration,
-                    selectedTime: _selectedTime,
+                    selectedSlot: _selectedSlot,
+                    nameController: _nameController,
+                    emailController: _emailController,
+                    phoneController: _phoneController,
                     onDurationChanged: (value) {
                       setState(() => _selectedDuration = value);
+                      _loadVenueAndAvailability();
                     },
                     onTimeChanged: (value) {
-                      setState(() => _selectedTime = value);
+                      setState(() => _selectedSlot = value);
                     },
                     onDateTap: _openDatePicker,
                   ),
@@ -65,7 +258,10 @@ class _BookingScreenState extends State<BookingScreen> {
               left: 0,
               right: 0,
               bottom: 0,
-              child: _ReserveBar(onReserve: _openPayment),
+              child: _ReserveBar(
+                onReserve: _loading ? null : _openPayment,
+                venue: venue,
+              ),
             ),
           ],
         ),
@@ -74,17 +270,47 @@ class _BookingScreenState extends State<BookingScreen> {
   }
 }
 
-class ConfirmPayScreen extends StatelessWidget {
-  const ConfirmPayScreen({super.key, required this.onNavigate});
+class ConfirmPayScreen extends StatefulWidget {
+  const ConfirmPayScreen({
+    super.key,
+    required this.onNavigate,
+    required this.venue,
+    required this.request,
+  });
 
   final ValueChanged<int> onNavigate;
+  final VenueRecord venue;
+  final BookingRequest request;
 
-  void _confirm(BuildContext context) {
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(
-        builder: (_) => BookingConfirmedScreen(onNavigate: onNavigate),
-      ),
-    );
+  @override
+  State<ConfirmPayScreen> createState() => _ConfirmPayScreenState();
+}
+
+class _ConfirmPayScreenState extends State<ConfirmPayScreen> {
+  var _submitting = false;
+
+  Future<void> _confirm(BuildContext context) async {
+    if (_submitting) return;
+    setState(() => _submitting = true);
+    try {
+      final booking = await AppScope.of(context).createBooking(widget.request);
+      if (!context.mounted) return;
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => BookingConfirmedScreen(
+            onNavigate: widget.onNavigate,
+            booking: booking,
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   @override
@@ -94,7 +320,7 @@ class ConfirmPayScreen extends StatelessWidget {
       bottomNavigationBar: _BookingBottomBar(
         onNavigate: (index) {
           Navigator.of(context).pop();
-          onNavigate(index);
+          widget.onNavigate(index);
         },
       ),
       body: _ScaledBookingBody(
@@ -112,7 +338,7 @@ class ConfirmPayScreen extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const _BookingSummaryCard(),
+                    _BookingSummaryCard(request: widget.request),
                     const SizedBox(height: 24),
                     Row(
                       children: [
@@ -128,7 +354,7 @@ class ConfirmPayScreen extends StatelessWidget {
                         ),
                         const Spacer(),
                         TextButton(
-                          onPressed: () {},
+                          onPressed: null,
                           child: const Text(
                             'Add New',
                             style: TextStyle(
@@ -142,10 +368,10 @@ class ConfirmPayScreen extends StatelessWidget {
                     const SizedBox(height: 8),
                     const SizedBox(height: 92, child: _PaymentMethods()),
                     const SizedBox(height: 24),
-                    const _PriceSummary(),
+                    _PriceSummary(venue: widget.venue),
                     const SizedBox(height: 20),
                     FilledButton.icon(
-                      onPressed: () => _confirm(context),
+                      onPressed: _submitting ? null : () => _confirm(context),
                       style: FilledButton.styleFrom(
                         backgroundColor: const Color(0xFF0BC887),
                         foregroundColor: const Color(0xFF004D39),
@@ -156,9 +382,9 @@ class ConfirmPayScreen extends StatelessWidget {
                         elevation: 4,
                       ),
                       icon: const Icon(Icons.shield_outlined, size: 20),
-                      label: const Text(
-                        'Confirm and Pay',
-                        style: TextStyle(
+                      label: Text(
+                        _submitting ? 'Confirming…' : 'Confirm Booking',
+                        style: const TextStyle(
                           fontSize: 19,
                           fontWeight: FontWeight.w500,
                         ),
@@ -176,7 +402,7 @@ class ConfirmPayScreen extends StatelessWidget {
                           ),
                           SizedBox(width: 5),
                           Text(
-                            'SECURE SSL PAYMENT',
+                            'PAYMENT DUE AT VENUE',
                             style: TextStyle(
                               color: Color(0xFF98A19D),
                               fontSize: 10,
@@ -199,9 +425,14 @@ class ConfirmPayScreen extends StatelessWidget {
 }
 
 class BookingConfirmedScreen extends StatelessWidget {
-  const BookingConfirmedScreen({super.key, required this.onNavigate});
+  const BookingConfirmedScreen({
+    super.key,
+    required this.onNavigate,
+    required this.booking,
+  });
 
   final ValueChanged<int> onNavigate;
+  final BookingRecord booking;
 
   @override
   Widget build(BuildContext context) {
@@ -267,7 +498,7 @@ class BookingConfirmedScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 18),
                     const Text(
-                      'Your court is secured. Get ready to hit the\npitch and show them what you’ve got!',
+                      'Your time is reserved. Payment is due at the\nvenue unless they contact you otherwise.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: Color(0xFF59645F),
@@ -284,9 +515,9 @@ class BookingConfirmedScreen extends StatelessWidget {
                         borderRadius: BorderRadius.circular(5),
                       ),
                       alignment: Alignment.center,
-                      child: const Text(
-                        'Booking Ref: #AC-98234',
-                        style: TextStyle(
+                      child: Text(
+                        'Booking Ref: ${booking.reference}',
+                        style: const TextStyle(
                           color: Color(0xFF47524D),
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
@@ -294,10 +525,15 @@ class BookingConfirmedScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 32),
-                    const _ConfirmedVenueCard(),
+                    _ConfirmedVenueCard(booking: booking),
                     const SizedBox(height: 28),
                     FilledButton.icon(
-                      onPressed: () {},
+                      onPressed: () {
+                        Navigator.of(
+                          context,
+                        ).popUntil((route) => route.isFirst);
+                        onNavigate(3);
+                      },
                       style: FilledButton.styleFrom(
                         backgroundColor: const Color(0xFF007B57),
                         fixedSize: const Size(358, 52),
@@ -382,17 +618,31 @@ class _ScaledBookingBody extends StatelessWidget {
 
 class _CourtBookingContent extends StatelessWidget {
   const _CourtBookingContent({
+    required this.venue,
+    required this.selectedDate,
+    required this.slots,
+    required this.loadingSlots,
     required this.selectedDuration,
-    required this.selectedTime,
+    required this.selectedSlot,
+    required this.nameController,
+    required this.emailController,
+    required this.phoneController,
     required this.onDurationChanged,
     required this.onTimeChanged,
     required this.onDateTap,
   });
 
+  final VenueRecord venue;
+  final DateTime selectedDate;
+  final List<AvailabilitySlot> slots;
+  final bool loadingSlots;
   final int selectedDuration;
-  final String selectedTime;
+  final AvailabilitySlot? selectedSlot;
+  final TextEditingController nameController;
+  final TextEditingController emailController;
+  final TextEditingController phoneController;
   final ValueChanged<int> onDurationChanged;
-  final ValueChanged<String> onTimeChanged;
+  final ValueChanged<AvailabilitySlot> onTimeChanged;
   final VoidCallback onDateTap;
 
   @override
@@ -478,8 +728,8 @@ class _CourtBookingContent extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 15),
-                const Text(
-                  'Grand Slam Indoor\nCourt',
+                Text(
+                  venue.name.replaceFirst(' Court', '\nCourt'),
                   style: TextStyle(
                     color: Color(0xFF202422),
                     fontSize: 26,
@@ -489,17 +739,17 @@ class _CourtBookingContent extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 13),
-                const Row(
+                Row(
                   children: [
-                    Icon(
+                    const Icon(
                       Icons.location_on_outlined,
                       color: Color(0xFF20A482),
                       size: 17,
                     ),
-                    SizedBox(width: 5),
+                    const SizedBox(width: 5),
                     Expanded(
                       child: Text(
-                        'Central District, Metropolis',
+                        venue.location,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -529,18 +779,21 @@ class _CourtBookingContent extends StatelessWidget {
                         color: const Color(0xFFECEFED),
                         borderRadius: BorderRadius.circular(16),
                       ),
-                      child: const Row(
+                      child: Row(
                         children: [
                           Text(
-                            'May 2024',
+                            _monthYear(selectedDate),
                             style: TextStyle(
                               color: Color(0xFF68726D),
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          SizedBox(width: 5),
-                          Icon(Icons.keyboard_arrow_down_rounded, size: 17),
+                          const SizedBox(width: 5),
+                          const Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 17,
+                          ),
                         ],
                       ),
                     ),
@@ -558,16 +811,16 @@ class _CourtBookingContent extends StatelessWidget {
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: const Color(0xFFE5EAE7)),
                     ),
-                    child: const Row(
+                    child: Row(
                       children: [
-                        _MintIcon(icon: Icons.calendar_month_outlined),
-                        SizedBox(width: 13),
+                        const _MintIcon(icon: Icons.calendar_month_outlined),
+                        const SizedBox(width: 13),
                         Expanded(
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
+                              const Text(
                                 'SELECTED DATE',
                                 style: TextStyle(
                                   color: Color(0xFF9AA39F),
@@ -576,9 +829,9 @@ class _CourtBookingContent extends StatelessWidget {
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              SizedBox(height: 4),
+                              const SizedBox(height: 4),
                               Text(
-                                'Friday, May 17, 2024',
+                                _longDate(selectedDate),
                                 style: TextStyle(
                                   color: Color(0xFF303532),
                                   fontSize: 14,
@@ -588,7 +841,7 @@ class _CourtBookingContent extends StatelessWidget {
                             ],
                           ),
                         ),
-                        Icon(
+                        const Icon(
                           Icons.calendar_today_outlined,
                           color: Color(0xFF4D5A54),
                           size: 19,
@@ -603,7 +856,16 @@ class _CourtBookingContent extends StatelessWidget {
                   onChanged: onDurationChanged,
                 ),
                 const SizedBox(height: 16),
-                _TimeGrid(selected: selectedTime, onChanged: onTimeChanged),
+                if (loadingSlots)
+                  const Center(child: CircularProgressIndicator())
+                else if (slots.isEmpty)
+                  const _NoAvailability()
+                else
+                  _TimeGrid(
+                    slots: slots,
+                    selected: selectedSlot,
+                    onChanged: onTimeChanged,
+                  ),
                 const SizedBox(height: 48),
                 const Text(
                   'Customer Information',
@@ -614,20 +876,23 @@ class _CourtBookingContent extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 18),
-                const _BookingField(
+                _BookingField(
                   label: 'FULL NAME',
                   hint: 'Enter your full name',
+                  controller: nameController,
                 ),
                 const SizedBox(height: 15),
-                const _BookingField(
+                _BookingField(
                   label: 'EMAIL ADDRESS',
                   hint: 'Enter your email',
+                  controller: emailController,
                   keyboardType: TextInputType.emailAddress,
                 ),
                 const SizedBox(height: 15),
-                const _BookingField(
+                _BookingField(
                   label: 'PHONE NUMBER',
                   hint: 'Enter your phone number',
+                  controller: phoneController,
                   keyboardType: TextInputType.phone,
                 ),
               ],
@@ -783,22 +1048,15 @@ class _DurationSelector extends StatelessWidget {
 }
 
 class _TimeGrid extends StatelessWidget {
-  const _TimeGrid({required this.selected, required this.onChanged});
+  const _TimeGrid({
+    required this.slots,
+    required this.selected,
+    required this.onChanged,
+  });
 
-  final String selected;
-  final ValueChanged<String> onChanged;
-
-  static const slots = [
-    '09:00 - 10:00\nAM',
-    '10:00 - 11:00\nAM',
-    '11:00 - 12:00\nPM',
-    '12:00 - 01:00\nPM',
-    '01:00 - 02:00\nPM',
-    '02:00 - 03:00\nPM',
-    '03:00 - 04:00\nPM',
-    '04:00 - 05:00\nPM',
-    '05:00 - 06:00\nPM',
-  ];
+  final List<AvailabilitySlot> slots;
+  final AvailabilitySlot? selected;
+  final ValueChanged<AvailabilitySlot> onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -806,21 +1064,16 @@ class _TimeGrid extends StatelessWidget {
       spacing: 8,
       runSpacing: 8,
       children: slots.map((slot) {
-        final active = slot == selected;
-        final disabled = slot == slots.last;
+        final active = slot.startsAt == selected?.startsAt;
         return InkWell(
-          onTap: disabled ? null : () => onChanged(slot),
+          onTap: () => onChanged(slot),
           borderRadius: BorderRadius.circular(9),
           child: Container(
             width: 104,
             height: 55,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: disabled
-                  ? const Color(0xFFE8EBE9)
-                  : active
-                  ? const Color(0xFFDDF7EF)
-                  : Colors.white,
+              color: active ? const Color(0xFFDDF7EF) : Colors.white,
               borderRadius: BorderRadius.circular(9),
               border: Border.all(
                 color: active
@@ -829,12 +1082,10 @@ class _TimeGrid extends StatelessWidget {
               ),
             ),
             child: Text(
-              slot,
+              _compactTimeRange(slot.startsAt, slot.endsAt),
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: disabled
-                    ? const Color(0xFFADB4B0)
-                    : active
+                color: active
                     ? const Color(0xFF00845F)
                     : const Color(0xFF49534E),
                 fontSize: 9,
@@ -849,15 +1100,35 @@ class _TimeGrid extends StatelessWidget {
   }
 }
 
+class _NoAvailability extends StatelessWidget {
+  const _NoAvailability();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: const Color(0xFFFFF4E5),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: const Text(
+      'No times are available for this date and duration. Choose another date.',
+      textAlign: TextAlign.center,
+    ),
+  );
+}
+
 class _BookingField extends StatelessWidget {
   const _BookingField({
     required this.label,
     required this.hint,
+    required this.controller,
     this.keyboardType,
   });
 
   final String label;
   final String hint;
+  final TextEditingController controller;
   final TextInputType? keyboardType;
 
   @override
@@ -878,6 +1149,7 @@ class _BookingField extends StatelessWidget {
         SizedBox(
           height: 52,
           child: TextField(
+            controller: controller,
             keyboardType: keyboardType,
             decoration: InputDecoration(
               hintText: hint,
@@ -901,9 +1173,10 @@ class _BookingField extends StatelessWidget {
 }
 
 class _ReserveBar extends StatelessWidget {
-  const _ReserveBar({required this.onReserve});
+  const _ReserveBar({required this.onReserve, required this.venue});
 
-  final VoidCallback onReserve;
+  final VoidCallback? onReserve;
+  final VenueRecord venue;
 
   @override
   Widget build(BuildContext context) {
@@ -922,45 +1195,54 @@ class _ReserveBar extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'HOURLY RATE',
-                style: TextStyle(
-                  color: Color(0xFF8C9691),
-                  fontSize: 8,
-                  letterSpacing: 0.8,
-                  fontWeight: FontWeight.w600,
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'HOURLY RATE',
+                  style: TextStyle(
+                    color: Color(0xFF8C9691),
+                    fontSize: 8,
+                    letterSpacing: 0.8,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              Text.rich(
-                TextSpan(
-                  children: [
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text.rich(
                     TextSpan(
-                      text: '\$45',
-                      style: TextStyle(
-                        color: Color(0xFF1F2422),
-                        fontSize: 25,
-                        fontWeight: FontWeight.w700,
-                      ),
+                      children: [
+                        TextSpan(
+                          text: _money(venue.price, venue.currency),
+                          style: const TextStyle(
+                            color: Color(0xFF1F2422),
+                            fontSize: 25,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const TextSpan(
+                          text: '/hr',
+                          style: TextStyle(
+                            color: Color(0xFF59645F),
+                            fontSize: 14,
+                          ),
+                        ),
+                      ],
                     ),
-                    TextSpan(
-                      text: '/hr',
-                      style: TextStyle(color: Color(0xFF59645F), fontSize: 14),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const Spacer(),
+          const SizedBox(width: 10),
           FilledButton.icon(
             onPressed: onReserve,
             style: FilledButton.styleFrom(
               backgroundColor: const Color(0xFF007B57),
-              fixedSize: const Size(198, 52),
+              fixedSize: const Size(175, 52),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(14),
               ),
@@ -978,6 +1260,9 @@ class _ReserveBar extends StatelessWidget {
   }
 }
 
+// Kept as a visual reference for the supplied design; production uses the
+// platform date picker above so dates, locale, and accessibility stay correct.
+// ignore: unused_element
 class _BookingDateSheet extends StatelessWidget {
   const _BookingDateSheet();
 
@@ -1255,7 +1540,9 @@ class _BookingHeader extends StatelessWidget {
 }
 
 class _BookingSummaryCard extends StatelessWidget {
-  const _BookingSummaryCard();
+  const _BookingSummaryCard({required this.request});
+
+  final BookingRequest request;
 
   @override
   Widget build(BuildContext context) {
@@ -1267,22 +1554,22 @@ class _BookingSummaryCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(13),
         border: Border.all(color: const Color(0xFFE6EAE8)),
       ),
-      child: const Column(
+      child: Column(
         children: [
           Row(
             children: [
-              _MintIcon(icon: Icons.calendar_month_outlined),
-              SizedBox(width: 14),
+              const _MintIcon(icon: Icons.calendar_month_outlined),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    const Text(
                       'Date',
                       style: TextStyle(color: Color(0xFF73807A), fontSize: 11),
                     ),
                     Text(
-                      'Friday, May 17, 2024',
+                      _longDate(request.startsAt),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1296,21 +1583,21 @@ class _BookingSummaryCard extends StatelessWidget {
               ),
             ],
           ),
-          SizedBox(height: 16),
+          const SizedBox(height: 16),
           Row(
             children: [
-              _MintIcon(icon: Icons.schedule_rounded),
-              SizedBox(width: 14),
+              const _MintIcon(icon: Icons.schedule_rounded),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    const Text(
                       'Time',
                       style: TextStyle(color: Color(0xFF73807A), fontSize: 11),
                     ),
                     Text(
-                      '11:00 AM - 12:00 PM (1 hour)',
+                      _timeSummary(request.startsAt, request.endsAt),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1335,86 +1622,49 @@ class _PaymentMethods extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      scrollDirection: Axis.horizontal,
-      physics: const BouncingScrollPhysics(),
-      children: [
-        Container(
-          width: 250,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: const Color(0xFFE4FAF2),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: const Color(0xFF00A875), width: 1.5),
-          ),
-          child: const Row(
-            children: [
-              _MintIcon(icon: Icons.account_balance_outlined),
-              SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Bank of Bhutan (BOB)',
-                      style: TextStyle(
-                        color: Color(0xFF2B312E),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      'Personal Account',
-                      style: TextStyle(color: Color(0xFF68746E), fontSize: 10),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                Icons.check_circle_rounded,
-                color: Color(0xFF008B63),
-                size: 21,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 12),
-        Container(
-          width: 170,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: const Color(0xFFE0E5E2)),
-          ),
-          child: const Row(
-            children: [
-              CircleAvatar(
-                backgroundColor: Colors.black,
-                child: Icon(Icons.apple_rounded, color: Colors.white),
-              ),
-              SizedBox(width: 10),
-              Expanded(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    'Apple Pay',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFE4FAF2),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFF00A875), width: 1.5),
+      ),
+      child: const Row(
+        children: [
+          _MintIcon(icon: Icons.storefront_outlined),
+          SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Pay at venue',
+                  style: TextStyle(
+                    color: Color(0xFF2B312E),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ),
-            ],
+                Text(
+                  'No online charge is made today',
+                  style: TextStyle(color: Color(0xFF68746E), fontSize: 10),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
+          Icon(Icons.check_circle_rounded, color: Color(0xFF008B63), size: 21),
+        ],
+      ),
     );
   }
 }
 
 class _PriceSummary extends StatelessWidget {
-  const _PriceSummary();
+  const _PriceSummary({required this.venue});
+
+  final VenueRecord venue;
 
   @override
   Widget build(BuildContext context) {
@@ -1424,10 +1674,10 @@ class _PriceSummary extends StatelessWidget {
         color: const Color(0xFFF0F2F1),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: const Column(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
+          const Text(
             'Price Summary',
             style: TextStyle(
               color: Color(0xFF2D3330),
@@ -1435,15 +1685,22 @@ class _PriceSummary extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
-          SizedBox(height: 20),
-          _PriceRow(label: 'Base rate', value: '\$45.00'),
-          SizedBox(height: 13),
-          _PriceRow(label: 'Service fee', value: '\$5.00'),
-          Padding(
+          const SizedBox(height: 20),
+          _PriceRow(
+            label: 'Venue rate',
+            value: _money(venue.price, venue.currency),
+          ),
+          const SizedBox(height: 13),
+          const _PriceRow(label: 'Due now', value: '0.00'),
+          const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),
             child: Divider(height: 1, color: Color(0xFFD9DEDB)),
           ),
-          _PriceRow(label: 'Total', value: '\$50.00', total: true),
+          _PriceRow(
+            label: 'Due at venue',
+            value: _money(venue.price, venue.currency),
+            total: true,
+          ),
         ],
       ),
     );
@@ -1465,21 +1722,32 @@ class _PriceRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Text(
-          label,
-          style: TextStyle(
-            color: total ? const Color(0xFF303633) : const Color(0xFF65706B),
-            fontSize: total ? 19 : 13,
-            fontWeight: total ? FontWeight.w600 : FontWeight.w400,
+        Flexible(
+          child: Text(
+            label,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: total ? const Color(0xFF303633) : const Color(0xFF65706B),
+              fontSize: total ? 19 : 13,
+              fontWeight: total ? FontWeight.w600 : FontWeight.w400,
+            ),
           ),
         ),
-        const Spacer(),
-        Text(
-          value,
-          style: TextStyle(
-            color: total ? const Color(0xFF00A875) : const Color(0xFF48534D),
-            fontSize: total ? 19 : 13,
-            fontWeight: total ? FontWeight.w700 : FontWeight.w500,
+        const SizedBox(width: 12),
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Text(
+              value,
+              style: TextStyle(
+                color: total
+                    ? const Color(0xFF00A875)
+                    : const Color(0xFF48534D),
+                fontSize: total ? 19 : 13,
+                fontWeight: total ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
           ),
         ),
       ],
@@ -1518,7 +1786,9 @@ class _BrandHeader extends StatelessWidget {
 }
 
 class _ConfirmedVenueCard extends StatelessWidget {
-  const _ConfirmedVenueCard();
+  const _ConfirmedVenueCard({required this.booking});
+
+  final BookingRecord booking;
 
   @override
   Widget build(BuildContext context) {
@@ -1539,8 +1809,8 @@ class _ConfirmedVenueCard extends StatelessWidget {
               source: Rect.fromLTWH(1410, 744, 358, 142),
             ),
           ),
-          const Padding(
-            padding: EdgeInsets.all(16),
+          Padding(
+            padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1548,7 +1818,7 @@ class _ConfirmedVenueCard extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        'Premier Turf Arena',
+                        booking.venueName,
                         style: TextStyle(
                           color: Color(0xFF2A302D),
                           fontSize: 18,
@@ -1556,27 +1826,27 @@ class _ConfirmedVenueCard extends StatelessWidget {
                         ),
                       ),
                     ),
-                    Icon(
+                    const Icon(
                       Icons.verified_rounded,
                       color: Color(0xFF008B63),
                       size: 20,
                     ),
                   ],
                 ),
-                SizedBox(height: 13),
+                const SizedBox(height: 13),
                 _VenueDetail(
                   icon: Icons.calendar_today_outlined,
-                  text: 'Friday 17 May, 2024',
+                  text: _longDate(booking.startsAt),
                 ),
-                SizedBox(height: 8),
+                const SizedBox(height: 8),
                 _VenueDetail(
                   icon: Icons.schedule_rounded,
-                  text: '18:00 - 19:30 (90 mins)',
+                  text: _timeSummary(booking.startsAt, booking.endsAt),
                 ),
-                SizedBox(height: 8),
+                const SizedBox(height: 8),
                 _VenueDetail(
                   icon: Icons.location_on_outlined,
-                  text: 'South Campus, Building B',
+                  text: booking.location,
                 ),
               ],
             ),

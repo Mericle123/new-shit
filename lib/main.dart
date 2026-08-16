@@ -1,18 +1,27 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 
 import 'admin_portal.dart';
 import 'app_ui.dart';
 import 'auth.dart';
+import 'core/app_config.dart';
+import 'data/app_backend.dart';
+import 'data/app_scope.dart';
+import 'data/preview_backend.dart';
+import 'data/cloudflare_api_client.dart';
+import 'data/cloudflare_backend.dart';
+import 'data/firebase_auth_service.dart';
 import 'explore_screen.dart';
 import 'notification_center_screen.dart';
 import 'profile_screen.dart';
 import 'public_account_screen.dart';
 import 'search_screen.dart';
 
-void main() {
-  runCustomerApplication();
-}
+Future<void> main() => runCustomerApplication();
 
 void configureSystemUi() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -29,9 +38,26 @@ void configureSystemUi() {
   );
 }
 
-void runCustomerApplication() {
+Future<void> runCustomerApplication() => runConfiguredApplication();
+
+Future<void> runConfiguredApplication({bool adminOnly = false}) async {
   configureSystemUi();
-  runApp(const BookingApp());
+  final config = AppConfig.fromEnvironment();
+  if (!config.isConfigured) {
+    runApp(BackendSetupApp(adminOnly: adminOnly));
+    return;
+  }
+  await Firebase.initializeApp(options: config.firebaseOptions);
+  final auth = FirebaseAuth.instance;
+  final api = CloudflareApiClient(baseUrl: config.apiBaseUrl, auth: auth);
+  runApp(
+    BookingApp(
+      requireAuthentication: adminOnly,
+      adminOnly: adminOnly,
+      backend: CloudflareAppBackend(api),
+      authService: FirebaseAuthService(auth, api, adminOnly: adminOnly),
+    ),
+  );
 }
 
 class BookingApp extends StatefulWidget {
@@ -40,11 +66,15 @@ class BookingApp extends StatefulWidget {
     this.requireAuthentication = false,
     this.adminOnly = false,
     this.initialSession,
+    this.backend,
+    this.authService,
   });
 
   final bool requireAuthentication;
   final bool adminOnly;
   final AppSession? initialSession;
+  final AppBackend? backend;
+  final AuthService? authService;
 
   @override
   State<BookingApp> createState() => _BookingAppState();
@@ -52,21 +82,63 @@ class BookingApp extends StatefulWidget {
 
 class _BookingAppState extends State<BookingApp> {
   final _navigatorKey = GlobalKey<NavigatorState>();
+  late final AppBackend _backend;
+  late final AuthService _authService;
   AppSession? _session;
+  var _restoringSession = false;
+  StreamSubscription<void>? _recoverySubscription;
 
   @override
   void initState() {
     super.initState();
+    _backend = widget.backend ?? PreviewBackend();
+    _authService =
+        widget.authService ??
+        (widget.adminOnly ? const AdminAuthService() : const DemoAuthService());
     _session =
         widget.initialSession ??
         (widget.requireAuthentication ? null : const AppSession.guest());
+    if (widget.authService != null) {
+      _restoringSession = true;
+      _restoreSession();
+    }
+    _recoverySubscription = _authService.passwordRecoveryEvents.listen((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final navigator = _navigatorKey.currentState;
+        if (navigator == null) return;
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => UpdatePasswordScreen(authService: _authService),
+          ),
+        );
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _recoverySubscription?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _restoreSession() async {
+    final restored = await _authService.restoreSession();
+    if (!mounted) return;
+    setState(() {
+      _session =
+          restored ??
+          (widget.requireAuthentication ? null : const AppSession.guest());
+      _restoringSession = false;
+    });
   }
 
   void _authenticate(AppSession session) {
     setState(() => _session = session);
   }
 
-  void _signOut() {
+  Future<void> _signOut() async {
+    await _authService.signOut();
+    if (!mounted) return;
     _navigatorKey.currentState?.popUntil((route) => route.isFirst);
     setState(
       () => _session = widget.requireAuthentication
@@ -77,125 +149,193 @@ class _BookingAppState extends State<BookingApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: _navigatorKey,
-      debugShowCheckedModeBanner: false,
-      title: widget.adminOnly ? 'Athletic Commons Admin' : 'Athletic Commons',
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: appCanvas,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: appGreen,
-          brightness: Brightness.light,
-          surface: Colors.white,
-        ),
-        fontFamily: 'Poppins',
-        visualDensity: VisualDensity.standard,
-        splashFactory: InkSparkle.splashFactory,
-        dividerColor: const Color(0xFFE2E8E5),
-        pageTransitionsTheme: const PageTransitionsTheme(
-          builders: {
-            TargetPlatform.android: SmoothPageTransitionsBuilder(),
-            TargetPlatform.iOS: SmoothPageTransitionsBuilder(),
-            TargetPlatform.macOS: SmoothPageTransitionsBuilder(),
-            TargetPlatform.windows: SmoothPageTransitionsBuilder(),
-            TargetPlatform.linux: SmoothPageTransitionsBuilder(),
-          },
-        ),
-        cardTheme: CardThemeData(
-          elevation: 0,
-          color: Colors.white,
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-            side: const BorderSide(color: Color(0xFFE4EAE7)),
+    return AppScope(
+      backend: _backend,
+      child: MaterialApp(
+        navigatorKey: _navigatorKey,
+        debugShowCheckedModeBanner: false,
+        title: widget.adminOnly ? 'Athletic Commons Admin' : 'Athletic Commons',
+        theme: ThemeData(
+          useMaterial3: true,
+          scaffoldBackgroundColor: appCanvas,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: appGreen,
+            brightness: Brightness.light,
+            surface: Colors.white,
           ),
-        ),
-        bottomSheetTheme: const BottomSheetThemeData(
-          backgroundColor: Colors.white,
-          modalBackgroundColor: Colors.white,
-          surfaceTintColor: Colors.transparent,
-          showDragHandle: true,
-          dragHandleColor: Color(0xFFC6CFCA),
-          dragHandleSize: Size(42, 4),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            backgroundColor: appGreen,
-            foregroundColor: Colors.white,
+          fontFamily: 'Poppins',
+          visualDensity: VisualDensity.standard,
+          splashFactory: InkSparkle.splashFactory,
+          dividerColor: const Color(0xFFE2E8E5),
+          pageTransitionsTheme: const PageTransitionsTheme(
+            builders: {
+              TargetPlatform.android: SmoothPageTransitionsBuilder(),
+              TargetPlatform.iOS: SmoothPageTransitionsBuilder(),
+              TargetPlatform.macOS: SmoothPageTransitionsBuilder(),
+              TargetPlatform.windows: SmoothPageTransitionsBuilder(),
+              TargetPlatform.linux: SmoothPageTransitionsBuilder(),
+            },
+          ),
+          cardTheme: CardThemeData(
             elevation: 0,
-            textStyle: const TextStyle(
-              fontFamily: 'Poppins',
-              fontWeight: FontWeight.w600,
-            ),
+            color: Colors.white,
+            margin: EdgeInsets.zero,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(18),
+              side: const BorderSide(color: Color(0xFFE4EAE7)),
+            ),
+          ),
+          bottomSheetTheme: const BottomSheetThemeData(
+            backgroundColor: Colors.white,
+            modalBackgroundColor: Colors.white,
+            surfaceTintColor: Colors.transparent,
+            showDragHandle: true,
+            dragHandleColor: Color(0xFFC6CFCA),
+            dragHandleSize: Size(42, 4),
+          ),
+          filledButtonTheme: FilledButtonThemeData(
+            style: FilledButton.styleFrom(
+              backgroundColor: appGreen,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              textStyle: const TextStyle(
+                fontFamily: 'Poppins',
+                fontWeight: FontWeight.w600,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+          ),
+          inputDecorationTheme: InputDecorationTheme(
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 15,
+            ),
+            hintStyle: const TextStyle(color: Color(0xFF9AA49F)),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(15),
+              borderSide: const BorderSide(color: Color(0xFFDDE4E0)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(15),
+              borderSide: const BorderSide(color: appGreen, width: 1.5),
             ),
           ),
         ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: Colors.white,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 15,
-          ),
-          hintStyle: const TextStyle(color: Color(0xFF9AA49F)),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(15),
-            borderSide: const BorderSide(color: Color(0xFFDDE4E0)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(15),
-            borderSide: const BorderSide(color: appGreen, width: 1.5),
-          ),
+        builder: (context, child) {
+          return ColoredBox(
+            color: const Color(0xFFF6F8FA),
+            child: SafeArea(
+              top: true,
+              bottom: false,
+              left: false,
+              right: false,
+              child: child ?? const SizedBox.shrink(),
+            ),
+          );
+        },
+        home: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 340),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          child: _restoringSession
+              ? const _SessionLoadingScreen(key: ValueKey('session-loading'))
+              : _session == null
+              ? LoginScreen(
+                  key: const ValueKey('login'),
+                  onAuthenticated: _authenticate,
+                  authService: _authService,
+                  adminPortal: widget.adminOnly,
+                )
+              : _session!.role == AppRole.user
+              ? HomeScreen(
+                  key: const ValueKey('member-home'),
+                  session: _session!,
+                  onLogout: _signOut,
+                  authService: _authService,
+                  onAuthenticated: _authenticate,
+                )
+              : AdminPortal(
+                  key: ValueKey('admin-${_session!.role.name}'),
+                  session: _session!,
+                  onSignOut: _signOut,
+                ),
         ),
       ),
-      builder: (context, child) {
-        return ColoredBox(
-          color: const Color(0xFFF6F8FA),
-          child: SafeArea(
-            top: true,
-            bottom: false,
-            left: false,
-            right: false,
-            child: child ?? const SizedBox.shrink(),
-          ),
-        );
-      },
-      home: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 340),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        child: _session == null
-            ? LoginScreen(
-                key: const ValueKey('login'),
-                onAuthenticated: _authenticate,
-                authService: widget.adminOnly
-                    ? const AdminAuthService()
-                    : const DemoAuthService(),
-                adminPortal: widget.adminOnly,
-              )
-            : _session!.role == AppRole.user
-            ? HomeScreen(
-                key: const ValueKey('member-home'),
-                session: _session!,
-                onLogout: _signOut,
-              )
-            : AdminPortal(
-                key: ValueKey('admin-${_session!.role.name}'),
-                session: _session!,
-                onSignOut: _signOut,
+    );
+  }
+}
+
+class _SessionLoadingScreen extends StatelessWidget {
+  const _SessionLoadingScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      const Scaffold(body: Center(child: CircularProgressIndicator()));
+}
+
+class BackendSetupApp extends StatelessWidget {
+  const BackendSetupApp({super.key, this.adminOnly = false});
+
+  final bool adminOnly;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: adminOnly ? 'Athletic Commons Admin' : 'Athletic Commons',
+      theme: ThemeData(useMaterial3: true, colorSchemeSeed: appGreen),
+      home: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: const Padding(
+                padding: EdgeInsets.all(28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AthleticCommonsLogo(size: 88),
+                    SizedBox(height: 24),
+                    Text(
+                      'Backend setup required',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 25,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    SizedBox(height: 12),
+                    Text(
+                      'Add the Cloudflare API URL and Firebase configuration described in the README, then restart the app.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
               ),
+            ),
+          ),
+        ),
       ),
     );
   }
 }
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.session, this.onLogout});
+  const HomeScreen({
+    super.key,
+    required this.session,
+    required this.authService,
+    required this.onAuthenticated,
+    this.onLogout,
+  });
 
   final AppSession session;
+  final AuthService authService;
+  final ValueChanged<AppSession> onAuthenticated;
   final VoidCallback? onLogout;
 
   @override
@@ -256,8 +396,39 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openSettings() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            SettingsScreen(onNavigate: _selectTab, onLogout: widget.onLogout),
+        builder: (_) => SettingsScreen(
+          onNavigate: _selectTab,
+          onLogout: widget.onLogout,
+          session: widget.session,
+        ),
+      ),
+    );
+  }
+
+  void _openSignIn() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (routeContext) => LoginScreen(
+          authService: widget.authService,
+          onAuthenticated: (session) {
+            Navigator.of(routeContext).pop();
+            widget.onAuthenticated(session);
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openSignUp() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (routeContext) => SignUpScreen(
+          authService: widget.authService,
+          onAuthenticated: (session) {
+            Navigator.of(routeContext).pop();
+            widget.onAuthenticated(session);
+          },
+        ),
       ),
     );
   }
@@ -321,9 +492,17 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (_selectedIndex == 3) {
       if (widget.session.isGuest) {
-        return PublicAccountScreen(onNavigate: _selectTab);
+        return PublicAccountScreen(
+          onNavigate: _selectTab,
+          onSignIn: _openSignIn,
+          onSignUp: _openSignUp,
+        );
       }
-      return ProfileScreen(onNavigate: _selectTab, onLogout: widget.onLogout);
+      return ProfileScreen(
+        onNavigate: _selectTab,
+        onLogout: widget.onLogout,
+        session: widget.session,
+      );
     }
 
     return Scaffold(
@@ -575,12 +754,12 @@ class _HomeCanvas extends StatelessWidget {
               ),
             ),
           ),
-          const Positioned(
+          Positioned(
             left: 0,
             top: 504,
             right: 0,
             height: 187,
-            child: _DealsRow(),
+            child: _DealsRow(onSeeDeals: onSeeDeals),
           ),
         ],
       ),
@@ -716,7 +895,9 @@ class _SportData {
 }
 
 class _DealsRow extends StatelessWidget {
-  const _DealsRow();
+  const _DealsRow({required this.onSeeDeals});
+
+  final VoidCallback onSeeDeals;
 
   @override
   Widget build(BuildContext context) {
@@ -724,11 +905,11 @@ class _DealsRow extends StatelessWidget {
       scrollDirection: Axis.horizontal,
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.only(left: 24, right: 24),
-      child: const Row(
+      child: Row(
         children: [
-          _PrimaryDealCard(),
-          SizedBox(width: 16),
-          _SecondaryDealCard(),
+          _PrimaryDealCard(onBook: onSeeDeals),
+          const SizedBox(width: 16),
+          const _SecondaryDealCard(),
         ],
       ),
     );
@@ -736,7 +917,9 @@ class _DealsRow extends StatelessWidget {
 }
 
 class _PrimaryDealCard extends StatelessWidget {
-  const _PrimaryDealCard();
+  const _PrimaryDealCard({required this.onBook});
+
+  final VoidCallback onBook;
 
   @override
   Widget build(BuildContext context) {
@@ -801,7 +984,7 @@ class _PrimaryDealCard extends StatelessWidget {
             left: 24,
             bottom: 24,
             child: FilledButton(
-              onPressed: () {},
+              onPressed: onBook,
               style: FilledButton.styleFrom(
                 backgroundColor: const Color(0xFF00664F),
                 foregroundColor: const Color(0xFF23D6A0),

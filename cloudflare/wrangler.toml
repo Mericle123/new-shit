@@ -1,0 +1,13 @@
+name = "athletic-commons-api"
+main = "src/index.ts"
+compatibility_date = "2026-08-13"
+
+[vars]
+FIREBASE_PROJECT_ID = "replace-with-your-firebase-project-id"
+ALLOWED_ORIGINS = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "athletic-commons"
+database_id = "replace-with-your-d1-database-id"
+migrations_dir = "migrations"

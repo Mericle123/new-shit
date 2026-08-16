@@ -24,6 +24,7 @@ extension AppRolePresentation on AppRole {
 
 class AppSession {
   const AppSession({
+    this.userId,
     required this.role,
     required this.displayName,
     required this.email,
@@ -31,17 +32,20 @@ class AppSession {
   });
 
   const AppSession.guest()
-    : role = AppRole.user,
+    : userId = null,
+      role = AppRole.user,
       displayName = 'Guest',
       email = '',
       isGuest = true;
 
   const AppSession.member()
-    : role = AppRole.user,
+    : userId = 'preview-member',
+      role = AppRole.user,
       displayName = 'Alex Thompson',
       email = 'user@athleticcommons.app',
       isGuest = false;
 
+  final String? userId;
   final AppRole role;
   final String displayName;
   final String email;
@@ -63,9 +67,33 @@ class RolePermissions {
   static bool canViewActivityLogs(AppRole role) => role == AppRole.superAdmin;
 }
 
-class DemoAuthService {
+abstract interface class AuthService {
+  Stream<void> get passwordRecoveryEvents;
+  Future<AppSession?> restoreSession();
+  Future<AppSession> authenticate({
+    required String identifier,
+    required String password,
+  });
+  Future<AppSession> signUp({
+    required String displayName,
+    required String email,
+    required String password,
+  });
+  Future<void> sendPasswordReset(String email);
+  Future<void> updatePassword(String password);
+  Future<void> signOut();
+}
+
+class DemoAuthService implements AuthService {
   const DemoAuthService();
 
+  @override
+  Stream<void> get passwordRecoveryEvents => const Stream<void>.empty();
+
+  @override
+  Future<AppSession?> restoreSession() async => null;
+
+  @override
   Future<AppSession> authenticate({
     required String identifier,
     required String password,
@@ -107,6 +135,27 @@ class DemoAuthService {
       'No Athletic Commons account was found for that identifier.',
     );
   }
+
+  @override
+  Future<AppSession> signUp({
+    required String displayName,
+    required String email,
+    required String password,
+  }) async => AppSession(
+    userId: 'preview-member',
+    role: AppRole.user,
+    displayName: displayName,
+    email: email,
+  );
+
+  @override
+  Future<void> sendPasswordReset(String email) async {}
+
+  @override
+  Future<void> updatePassword(String password) async {}
+
+  @override
+  Future<void> signOut() async {}
 }
 
 class AdminAuthService extends DemoAuthService {
@@ -136,6 +185,245 @@ class AuthException implements Exception {
   final String message;
 }
 
+class SignUpScreen extends StatefulWidget {
+  const SignUpScreen({
+    super.key,
+    required this.authService,
+    required this.onAuthenticated,
+  });
+
+  final AuthService authService;
+  final ValueChanged<AppSession> onAuthenticated;
+
+  @override
+  State<SignUpScreen> createState() => _SignUpScreenState();
+}
+
+class UpdatePasswordScreen extends StatefulWidget {
+  const UpdatePasswordScreen({super.key, required this.authService});
+
+  final AuthService authService;
+
+  @override
+  State<UpdatePasswordScreen> createState() => _UpdatePasswordScreenState();
+}
+
+class _UpdatePasswordScreenState extends State<UpdatePasswordScreen> {
+  final _controller = TextEditingController();
+  var _saving = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_controller.text.length < 10 || _saving) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Use at least 10 characters.')),
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await widget.authService.updatePassword(_controller.text);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Password updated successfully.')),
+      );
+      Navigator.of(context).pop();
+    } on AuthException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Choose a new password')),
+    body: Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _controller,
+                obscureText: true,
+                autofillHints: const [AutofillHints.newPassword],
+                decoration: const InputDecoration(
+                  labelText: 'New password',
+                  prefixIcon: Icon(Icons.lock_reset_rounded),
+                ),
+              ),
+              const SizedBox(height: 18),
+              FilledButton(
+                onPressed: _saving ? null : _save,
+                child: Text(_saving ? 'Updating…' : 'Update password'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _SignUpScreenState extends State<SignUpScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _name = TextEditingController();
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  var _submitting = false;
+  var _obscure = true;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_submitting || !_formKey.currentState!.validate()) return;
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      final session = await widget.authService.signUp(
+        displayName: _name.text,
+        email: _email.text,
+        password: _password.text,
+      );
+      if (mounted) widget.onAuthenticated(session);
+    } on AuthException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Create account')),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const AthleticCommonsLogo(size: 80),
+                    const SizedBox(height: 22),
+                    const Text(
+                      'Join Athletic Commons',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Save bookings, receipts, and preferences across devices.',
+                      textAlign: TextAlign.center,
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 16),
+                      _LoginErrorBanner(message: _error!),
+                    ],
+                    const SizedBox(height: 22),
+                    TextFormField(
+                      controller: _name,
+                      textCapitalization: TextCapitalization.words,
+                      autofillHints: const [AutofillHints.name],
+                      decoration: const InputDecoration(
+                        labelText: 'Full name',
+                        prefixIcon: Icon(Icons.person_outline_rounded),
+                      ),
+                      validator: (value) => (value?.trim().length ?? 0) < 2
+                          ? 'Enter your full name.'
+                          : null,
+                    ),
+                    const SizedBox(height: 14),
+                    TextFormField(
+                      controller: _email,
+                      keyboardType: TextInputType.emailAddress,
+                      autofillHints: const [AutofillHints.email],
+                      decoration: const InputDecoration(
+                        labelText: 'Email address',
+                        prefixIcon: Icon(Icons.mail_outline_rounded),
+                      ),
+                      validator: (value) => value?.contains('@') == true
+                          ? null
+                          : 'Enter a valid email address.',
+                    ),
+                    const SizedBox(height: 14),
+                    TextFormField(
+                      controller: _password,
+                      obscureText: _obscure,
+                      autofillHints: const [AutofillHints.newPassword],
+                      decoration: InputDecoration(
+                        labelText: 'Password',
+                        prefixIcon: const Icon(Icons.lock_outline_rounded),
+                        suffixIcon: IconButton(
+                          tooltip: _obscure ? 'Show password' : 'Hide password',
+                          onPressed: () => setState(() => _obscure = !_obscure),
+                          icon: Icon(
+                            _obscure
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                          ),
+                        ),
+                      ),
+                      validator: (value) => (value?.length ?? 0) < 10
+                          ? 'Use at least 10 characters.'
+                          : null,
+                    ),
+                    const SizedBox(height: 20),
+                    FilledButton(
+                      onPressed: _submitting ? null : _submit,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(54),
+                      ),
+                      child: Text(
+                        _submitting ? 'Creating account…' : 'Create account',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'By creating an account, you agree to the Terms and Privacy Policy.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 11, color: Color(0xFF68736E)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
     super.key,
@@ -145,7 +433,7 @@ class LoginScreen extends StatefulWidget {
   });
 
   final ValueChanged<AppSession> onAuthenticated;
-  final DemoAuthService authService;
+  final AuthService authService;
   final bool adminPortal;
 
   @override
@@ -301,7 +589,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           width: double.infinity,
                           height: 52,
                           child: FilledButton(
-                            onPressed: () {
+                            onPressed: () async {
                               if (!controller.text.contains('@')) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
@@ -312,7 +600,22 @@ class _LoginScreenState extends State<LoginScreen> {
                                 );
                                 return;
                               }
-                              setSheetState(() => sent = true);
+                              try {
+                                await widget.authService.sendPasswordReset(
+                                  controller.text,
+                                );
+                                if (sheetContext.mounted) {
+                                  setSheetState(() => sent = true);
+                                }
+                              } on AuthException catch (error) {
+                                if (sheetContext.mounted) {
+                                  ScaffoldMessenger.of(
+                                    sheetContext,
+                                  ).showSnackBar(
+                                    SnackBar(content: Text(error.message)),
+                                  );
+                                }
+                              }
                             },
                             child: const Text('Send reset instructions'),
                           ),
@@ -571,14 +874,15 @@ class _LoginScreenState extends State<LoginScreen> {
                             ],
                           ),
                           const SizedBox(height: 22),
-                          _DemoAccessCard(
-                            expanded: _showDemoAccess,
-                            onToggle: () => setState(
-                              () => _showDemoAccess = !_showDemoAccess,
+                          if (widget.authService is DemoAuthService)
+                            _DemoAccessCard(
+                              expanded: _showDemoAccess,
+                              onToggle: () => setState(
+                                () => _showDemoAccess = !_showDemoAccess,
+                              ),
+                              onUse: _useDemoAccount,
+                              adminOnly: widget.adminPortal,
                             ),
-                            onUse: _useDemoAccount,
-                            adminOnly: widget.adminPortal,
-                          ),
                         ],
                       ),
                     ),

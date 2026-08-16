@@ -1,6 +1,17 @@
 import 'package:flutter/material.dart';
 
 import 'app_ui.dart';
+import 'data/app_backend.dart';
+import 'data/app_scope.dart';
+
+String _relativeTime(DateTime value) {
+  final difference = DateTime.now().difference(value);
+  if (difference.inMinutes < 1) return 'Just now';
+  if (difference.inHours < 1) return '${difference.inMinutes} min ago';
+  if (difference.inDays < 1) return '${difference.inHours} hours ago';
+  if (difference.inDays == 1) return 'Yesterday';
+  return '${difference.inDays} days ago';
+}
 
 class NotificationCenterScreen extends StatefulWidget {
   const NotificationCenterScreen({super.key, required this.onNavigate});
@@ -15,11 +26,64 @@ class NotificationCenterScreen extends StatefulWidget {
 class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
   int _selectedFilter = 0;
   bool _allRead = false;
+  List<AppNotification>? _notifications;
+  Object? _error;
+  var _loaded = false;
 
   static const _filters = ['All', 'Bookings', 'Offers'];
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_loaded) return;
+    _loaded = true;
+    if (AppScope.of(context).isProduction) _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final items = await AppScope.of(context).getNotifications();
+      if (mounted) setState(() => _notifications = items);
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    }
+  }
+
+  Future<void> _markAllRead() async {
+    final backend = AppScope.of(context);
+    try {
+      if (backend.isProduction) await backend.markAllNotificationsRead();
+      if (!mounted) return;
+      setState(() {
+        _allRead = true;
+        _notifications = _notifications
+            ?.map(
+              (item) => AppNotification(
+                id: item.id,
+                title: item.title,
+                body: item.body,
+                createdAt: item.createdAt,
+                readAt: DateTime.now(),
+                bookingId: item.bookingId,
+              ),
+            )
+            .toList();
+      });
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final production = AppScope.of(context).isProduction;
+    final unreadCount = production
+        ? (_notifications?.where((item) => item.readAt == null).length ?? 0)
+        : (_allRead ? 0 : 3);
     return Scaffold(
       backgroundColor: const Color(0xFFF6F8FA),
       bottomNavigationBar: _NotificationBottomBar(
@@ -46,8 +110,8 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
                   child: Column(
                     children: [
                       _NotificationHeader(
-                        unreadCount: _allRead ? 0 : 3,
-                        onMarkAllRead: () => setState(() => _allRead = true),
+                        unreadCount: unreadCount,
+                        onMarkAllRead: _markAllRead,
                       ),
                       _FilterBar(
                         filters: _filters,
@@ -60,6 +124,10 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
                         child: _NotificationList(
                           filter: _selectedFilter,
                           allRead: _allRead,
+                          useBackend: production,
+                          backendItems: _notifications,
+                          error: _error,
+                          onRetry: _load,
                         ),
                       ),
                     ],
@@ -270,14 +338,39 @@ class _FilterBar extends StatelessWidget {
 }
 
 class _NotificationList extends StatelessWidget {
-  const _NotificationList({required this.filter, required this.allRead});
+  const _NotificationList({
+    required this.filter,
+    required this.allRead,
+    required this.useBackend,
+    required this.backendItems,
+    required this.error,
+    required this.onRetry,
+  });
 
   final int filter;
   final bool allRead;
+  final bool useBackend;
+  final List<AppNotification>? backendItems;
+  final Object? error;
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
-    final allItems = [
+    if (useBackend && error != null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(error.toString(), textAlign: TextAlign.center),
+            TextButton(onPressed: onRetry, child: const Text('Try again')),
+          ],
+        ),
+      );
+    }
+    if (useBackend && backendItems == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final previewItems = [
       _NotificationData(
         icon: Icons.check_circle_outline_rounded,
         iconColor: const Color(0xFF008B63),
@@ -346,6 +439,26 @@ class _NotificationList extends StatelessWidget {
         category: 0,
       ),
     ];
+
+    final allItems = useBackend
+        ? backendItems!
+              .map(
+                (item) => _NotificationData(
+                  icon: item.bookingId == null
+                      ? Icons.notifications_none_rounded
+                      : Icons.event_available_outlined,
+                  iconColor: const Color(0xFF008B63),
+                  iconBackground: const Color(0xFFDDF7EF),
+                  title: item.title,
+                  message: item.body,
+                  time: _relativeTime(item.createdAt),
+                  category: item.bookingId == null ? 0 : 1,
+                  unread: item.readAt == null && !allRead,
+                  action: item.bookingId == null ? null : 'View booking',
+                ),
+              )
+              .toList()
+        : previewItems;
 
     final visible = filter == 0
         ? allItems

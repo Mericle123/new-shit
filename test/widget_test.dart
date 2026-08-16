@@ -142,17 +142,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Grand Slam Indoor\nCourt'), findsOneWidget);
 
-    await tester.tap(find.text('Friday, May 17, 2024'));
-    await tester.pumpAndSettle();
-    expect(find.text('May 2024'), findsWidgets);
-    await tester.tap(find.text('Select'));
-    await tester.pumpAndSettle();
-
     await tester.tap(find.text('Reserve'));
     await tester.pumpAndSettle();
     expect(find.text('Confirm & Pay'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('Confirm and Pay'),
+      find.text('Confirm Booking'),
       250,
       scrollable: find
           .descendant(
@@ -161,7 +155,7 @@ void main() {
           )
           .first,
     );
-    await tester.tap(find.text('Confirm and Pay'));
+    await tester.tap(find.text('Confirm Booking'));
     await tester.pumpAndSettle();
     expect(find.text('Booking\nConfirmed!'), findsOneWidget);
     await tester.scrollUntilVisible(

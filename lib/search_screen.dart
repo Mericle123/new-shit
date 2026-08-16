@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
 import 'app_ui.dart';
+import 'data/app_backend.dart';
+import 'data/app_scope.dart';
 import 'booking_screen.dart';
 import 'gym_screen.dart';
 
@@ -760,11 +764,17 @@ class VenueSearchScreen extends StatefulWidget {
     required this.onNavigate,
     this.initialFilters = const VenueFilter(),
     this.initialQuery = '',
+    this.userLatitude,
+    this.userLongitude,
+    this.radiusKm,
   });
 
   final ValueChanged<int> onNavigate;
   final VenueFilter initialFilters;
   final String initialQuery;
+  final double? userLatitude;
+  final double? userLongitude;
+  final double? radiusKm;
 
   @override
   State<VenueSearchScreen> createState() => _VenueSearchScreenState();
@@ -774,6 +784,10 @@ class _VenueSearchScreenState extends State<VenueSearchScreen> {
   late final TextEditingController _searchController;
   late VenueFilter _filters;
   String _query = '';
+  List<_VenueSearchItem>? _backendVenues;
+  Object? _loadError;
+  Timer? _debounce;
+  var _loaded = false;
 
   static const _venues = [
     _VenueSearchItem(
@@ -857,14 +871,54 @@ class _VenueSearchScreenState extends State<VenueSearchScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_loaded) return;
+    _loaded = true;
+    if (AppScope.of(context).isProduction) _loadVenues();
+  }
+
+  Future<void> _loadVenues() async {
+    try {
+      final venues = await AppScope.of(context).findVenues(
+        query: _query,
+        sport: _filters.sport,
+        latitude: widget.userLatitude,
+        longitude: widget.userLongitude,
+        radiusKm: widget.radiusKm,
+      );
+      if (mounted) {
+        setState(() {
+          _backendVenues = venues.map(_VenueSearchItem.fromBackend).toList();
+          _loadError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _loadError = error);
+    }
+  }
+
+  void _queryChanged(String value) {
+    setState(() => _query = value);
+    if (!AppScope.of(context).isProduction) return;
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 350), _loadVenues);
+  }
+
+  @override
   void dispose() {
+    _debounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
   List<_VenueSearchItem> get _results {
     final normalizedQuery = _query.trim().toLowerCase();
-    return _venues.where((venue) {
+    final production = AppScope.of(context).isProduction;
+    final source = production
+        ? (_backendVenues ?? const <_VenueSearchItem>[])
+        : _venues;
+    return source.where((venue) {
       final matchesQuery =
           normalizedQuery.isEmpty ||
           venue.name.toLowerCase().contains(normalizedQuery) ||
@@ -878,6 +932,7 @@ class _VenueSearchScreenState extends State<VenueSearchScreen> {
           venue.price <= _filters.priceRange.end;
       final matchesRating = venue.rating >= _filters.minRating;
       final matchesInstant = !_filters.instantOnly || venue.instant;
+      if (production) return matchesQuery && matchesSport;
       return matchesQuery &&
           matchesSport &&
           matchesDistance &&
@@ -891,6 +946,7 @@ class _VenueSearchScreenState extends State<VenueSearchScreen> {
     final updated = await showVenueFilterSheet(context, initial: _filters);
     if (updated != null && mounted) {
       setState(() => _filters = updated);
+      if (AppScope.of(context).isProduction) await _loadVenues();
     }
   }
 
@@ -898,10 +954,13 @@ class _VenueSearchScreenState extends State<VenueSearchScreen> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) {
-          if (venue.sport == 'Gym') {
+          if (!AppScope.of(context).isProduction && venue.sport == 'Gym') {
             return GymScreen(onNavigate: _navigateToTab);
           }
-          return BookingScreen(onNavigate: _navigateToTab);
+          return BookingScreen(
+            onNavigate: _navigateToTab,
+            venueSlug: venue.slug,
+          );
         },
       ),
     );
@@ -915,6 +974,24 @@ class _VenueSearchScreenState extends State<VenueSearchScreen> {
   @override
   Widget build(BuildContext context) {
     final results = _results;
+    if (AppScope.of(context).isProduction && _backendVenues == null) {
+      return Scaffold(
+        body: Center(
+          child: _loadError == null
+              ? const CircularProgressIndicator()
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(_loadError.toString(), textAlign: TextAlign.center),
+                    TextButton(
+                      onPressed: _loadVenues,
+                      child: const Text('Try again'),
+                    ),
+                  ],
+                ),
+        ),
+      );
+    }
     return Scaffold(
       backgroundColor: _searchBackground,
       bottomNavigationBar: _SearchBottomBar(onNavigate: _navigateToTab),
@@ -940,7 +1017,7 @@ class _VenueSearchScreenState extends State<VenueSearchScreen> {
                   child: TextField(
                     controller: _searchController,
                     autofocus: true,
-                    onChanged: (value) => setState(() => _query = value),
+                    onChanged: _queryChanged,
                     textInputAction: TextInputAction.search,
                     cursorColor: _searchGreen,
                     decoration: InputDecoration(
@@ -958,7 +1035,7 @@ class _VenueSearchScreenState extends State<VenueSearchScreen> {
                           : IconButton(
                               onPressed: () {
                                 _searchController.clear();
-                                setState(() => _query = '');
+                                _queryChanged('');
                               },
                               icon: const Icon(Icons.close_rounded, size: 19),
                             ),
@@ -1596,6 +1673,7 @@ class _VenueSearchItem {
     required this.price,
     required this.instant,
     required this.image,
+    this.slug = 'grand-slam-indoor-court',
   });
 
   final String name;
@@ -1606,6 +1684,19 @@ class _VenueSearchItem {
   final double price;
   final bool instant;
   final _SearchImage image;
+  final String slug;
+
+  factory _VenueSearchItem.fromBackend(VenueRecord venue) => _VenueSearchItem(
+    name: venue.name,
+    sport: venue.sport,
+    location: venue.location,
+    distance: venue.distanceKm ?? 0,
+    rating: venue.rating,
+    price: venue.price,
+    instant: true,
+    slug: venue.slug,
+    image: const _SearchImage.explore(Rect.fromLTWH(529, 329, 358, 223)),
+  );
 }
 
 class _SearchImage {

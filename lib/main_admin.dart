@@ -2,10 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'main.dart';
 
-void main() {
-  configureSystemUi();
-  runApp(const AdminBookingApp());
-}
+Future<void> main() => runConfiguredApplication(adminOnly: true);
 
 class AdminBookingApp extends StatelessWidget {
   const AdminBookingApp({super.key});

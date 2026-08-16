@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 
 import 'app_ui.dart';
 import 'auth.dart';
+import 'data/app_backend.dart';
+import 'data/app_scope.dart';
 
 const _adminInk = Color(0xFF19231F);
 const _adminMuted = Color(0xFF6F7B75);
@@ -52,9 +54,25 @@ class _AdminPortalState extends State<AdminPortal> {
       );
     }
     if (_selectedIndex == 3) {
+      if (AppScope.of(context).isProduction) {
+        return const Center(
+          child: _AdminEmptyState(
+            icon: Icons.insights_outlined,
+            title: 'No report data yet',
+            message:
+                'Operational reports will appear after live bookings and payments are recorded.',
+          ),
+        );
+      }
       return _isSuperAdmin
           ? _OwnerManagementScreen(role: widget.session.role)
           : const _PerformanceReportsScreen();
+    }
+    if (AppScope.of(context).isProduction) {
+      return _LiveAdminDashboard(
+        onNavigate: _selectTab,
+        onOpenReceipt: _openReceipt,
+      );
     }
     return _AdminDashboard(
       session: widget.session,
@@ -161,6 +179,152 @@ class _AdminPortalState extends State<AdminPortal> {
           child: _selectedScreen(),
         ),
       ),
+    );
+  }
+}
+
+class _LiveAdminDashboard extends StatefulWidget {
+  const _LiveAdminDashboard({
+    required this.onNavigate,
+    required this.onOpenReceipt,
+  });
+
+  final ValueChanged<int> onNavigate;
+  final ValueChanged<AdminBooking> onOpenReceipt;
+
+  @override
+  State<_LiveAdminDashboard> createState() => _LiveAdminDashboardState();
+}
+
+class _LiveAdminDashboardState extends State<_LiveAdminDashboard> {
+  late Future<(List<BookingRecord>, List<VenueRecord>)> _snapshot;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _snapshot = _load();
+  }
+
+  Future<(List<BookingRecord>, List<VenueRecord>)> _load() async {
+    final backend = AppScope.of(context);
+    final results = await Future.wait<Object>([
+      backend.getManagedBookings(),
+      backend.getManagedVenues(),
+    ]);
+    return (results[0] as List<BookingRecord>, results[1] as List<VenueRecord>);
+  }
+
+  void _retry() => setState(() => _snapshot = _load());
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<(List<BookingRecord>, List<VenueRecord>)>(
+      future: _snapshot,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _AdminLoadError(error: snapshot.error!, onRetry: _retry);
+        }
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final bookings = snapshot.data!.$1;
+        final venues = snapshot.data!.$2;
+        final upcoming = bookings
+            .where(
+              (booking) => {
+                BookingStatus.pending,
+                BookingStatus.confirmed,
+              }.contains(booking.status),
+            )
+            .toList();
+        final revenue = bookings
+            .where((booking) => booking.paymentStatus == 'paid')
+            .fold<double>(0, (total, booking) => total + booking.amount);
+        return ListView(
+          padding: const EdgeInsets.all(18),
+          children: [
+            const Text(
+              'Live operations',
+              style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            const Text('Current data from your managed venues.'),
+            const SizedBox(height: 18),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                _MiniMetric(
+                  label: 'Bookings',
+                  value: '${bookings.length}',
+                  change: 'All',
+                ),
+                _MiniMetric(
+                  label: 'Upcoming',
+                  value: '${upcoming.length}',
+                  change: 'Active',
+                ),
+                _MiniMetric(
+                  label: 'Venues',
+                  value: '${venues.length}',
+                  change: 'Managed',
+                ),
+                _MiniMetric(
+                  label: 'Paid revenue',
+                  value: revenue.toStringAsFixed(2),
+                  change: bookings.isEmpty
+                      ? 'No bookings'
+                      : bookings.first.currency,
+                ),
+              ],
+            ),
+            const SizedBox(height: 22),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => widget.onNavigate(1),
+                    icon: const Icon(Icons.event_note_outlined),
+                    label: const Text('Manage bookings'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => widget.onNavigate(2),
+                    icon: const Icon(Icons.stadium_outlined),
+                    label: const Text('Manage venues'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            const Text(
+              'Upcoming bookings',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 10),
+            if (upcoming.isEmpty)
+              const _AdminEmptyState(
+                icon: Icons.event_available_outlined,
+                title: 'No upcoming bookings',
+                message: 'New confirmed bookings will appear here.',
+              )
+            else
+              ...upcoming.take(5).map((booking) {
+                final adminBooking = AdminBooking.fromBackend(booking);
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _AdminBookingCard(
+                    booking: adminBooking,
+                    superAdmin: false,
+                    onTap: () => widget.onOpenReceipt(adminBooking),
+                  ),
+                );
+              }),
+          ],
+        );
+      },
     );
   }
 }
@@ -1167,6 +1331,7 @@ class AdminBooking {
     required this.status,
     required this.tint,
     this.note = 'Customer requested standard facility access.',
+    this.backendId,
   });
 
   final String id;
@@ -1180,6 +1345,29 @@ class AdminBooking {
   final AdminBookingStatus status;
   final Color tint;
   final String note;
+  final String? backendId;
+
+  factory AdminBooking.fromBackend(BookingRecord booking) => AdminBooking(
+    id: booking.reference,
+    backendId: booking.id,
+    customer: booking.customerName,
+    memberType: 'Athletic Commons customer',
+    sport: booking.sport,
+    facility: booking.resourceName,
+    date:
+        '${booking.startsAt.year}-${booking.startsAt.month.toString().padLeft(2, '0')}-${booking.startsAt.day.toString().padLeft(2, '0')}',
+    time:
+        '${booking.startsAt.hour.toString().padLeft(2, '0')}:${booking.startsAt.minute.toString().padLeft(2, '0')} – ${booking.endsAt.hour.toString().padLeft(2, '0')}:${booking.endsAt.minute.toString().padLeft(2, '0')}',
+    amount: booking.amount,
+    status: switch (booking.status) {
+      BookingStatus.completed => AdminBookingStatus.completed,
+      BookingStatus.cancelled ||
+      BookingStatus.rejected => AdminBookingStatus.cancelled,
+      _ => AdminBookingStatus.upcoming,
+    },
+    tint: const Color(0xFF4B9F8D),
+    note: booking.notes ?? 'No customer note was provided.',
+  );
 
   static const samples = [
     AdminBooking(
@@ -1290,11 +1478,36 @@ class _AdminBookingsScreen extends StatefulWidget {
 class _AdminBookingsScreenState extends State<_AdminBookingsScreen> {
   final _searchController = TextEditingController();
   var _selectedStatus = AdminBookingStatus.upcoming;
+  List<AdminBooking>? _backendBookings;
+  Object? _loadError;
+  var _loaded = false;
 
   @override
   void initState() {
     super.initState();
     _searchController.addListener(_refresh);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_loaded) return;
+    _loaded = true;
+    if (AppScope.of(context).isProduction) _loadBookings();
+  }
+
+  Future<void> _loadBookings() async {
+    try {
+      final bookings = await AppScope.of(context).getManagedBookings();
+      if (mounted) {
+        setState(() {
+          _backendBookings = bookings.map(AdminBooking.fromBackend).toList();
+          _loadError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _loadError = error);
+    }
   }
 
   void _refresh() => setState(() {});
@@ -1309,7 +1522,10 @@ class _AdminBookingsScreenState extends State<_AdminBookingsScreen> {
 
   List<AdminBooking> get _filtered {
     final query = _searchController.text.trim().toLowerCase();
-    return AdminBooking.samples.where((booking) {
+    final source = AppScope.of(context).isProduction
+        ? (_backendBookings ?? const <AdminBooking>[])
+        : AdminBooking.samples;
+    return source.where((booking) {
       final matchesStatus = booking.status == _selectedStatus;
       final matchesQuery =
           query.isEmpty ||
@@ -1324,6 +1540,12 @@ class _AdminBookingsScreenState extends State<_AdminBookingsScreen> {
   Widget build(BuildContext context) {
     if (!RolePermissions.canManageBookings(widget.role)) {
       return const AccessDeniedScreen(feature: 'Booking management');
+    }
+    if (AppScope.of(context).isProduction && _backendBookings == null) {
+      if (_loadError != null) {
+        return _AdminLoadError(error: _loadError!, onRetry: _loadBookings);
+      }
+      return const Center(child: CircularProgressIndicator());
     }
     final superAdmin = widget.role == AppRole.superAdmin;
     return Column(
@@ -2124,6 +2346,10 @@ class AdminGround {
     required this.imageSource,
     required this.bookings,
     required this.revenue,
+    this.id,
+    this.resourceId,
+    this.serviceId,
+    this.description = '',
   });
 
   final String name;
@@ -2135,6 +2361,31 @@ class AdminGround {
   final Rect imageSource;
   final String bookings;
   final String revenue;
+  final String? id;
+  final String? resourceId;
+  final String? serviceId;
+  final String description;
+
+  factory AdminGround.fromBackend(VenueRecord venue) => AdminGround(
+    id: venue.id,
+    resourceId: venue.resourceId,
+    serviceId: venue.serviceId,
+    name: venue.name,
+    sport: venue.sport,
+    location: venue.location,
+    price: venue.price,
+    rating: venue.rating,
+    status: switch (venue.status) {
+      'maintenance' => GroundStatus.maintenance,
+      'offline' => GroundStatus.offline,
+      'draft' => GroundStatus.draft,
+      _ => GroundStatus.active,
+    },
+    imageSource: const Rect.fromLTWH(99, 382, 260, 195),
+    bookings: '—',
+    revenue: '—',
+    description: venue.description,
+  );
 
   static const newGround = AdminGround(
     name: 'New Athletic Ground',
@@ -2238,11 +2489,36 @@ class _AdminGroundsScreen extends StatefulWidget {
 class _AdminGroundsScreenState extends State<_AdminGroundsScreen> {
   final _searchController = TextEditingController();
   var _category = 'All';
+  List<AdminGround>? _backendGrounds;
+  Object? _loadError;
+  var _loaded = false;
 
   @override
   void initState() {
     super.initState();
     _searchController.addListener(_refresh);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_loaded) return;
+    _loaded = true;
+    if (AppScope.of(context).isProduction) _loadGrounds();
+  }
+
+  Future<void> _loadGrounds() async {
+    try {
+      final grounds = await AppScope.of(context).getManagedVenues();
+      if (mounted) {
+        setState(() {
+          _backendGrounds = grounds.map(AdminGround.fromBackend).toList();
+          _loadError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _loadError = error);
+    }
   }
 
   void _refresh() => setState(() {});
@@ -2257,7 +2533,10 @@ class _AdminGroundsScreenState extends State<_AdminGroundsScreen> {
 
   List<AdminGround> get _filtered {
     final query = _searchController.text.trim().toLowerCase();
-    return AdminGround.samples.where((ground) {
+    final source = AppScope.of(context).isProduction
+        ? (_backendGrounds ?? const <AdminGround>[])
+        : AdminGround.samples;
+    return source.where((ground) {
       final categoryMatch = _category == 'All' || ground.sport == _category;
       final queryMatch =
           query.isEmpty ||
@@ -2272,6 +2551,12 @@ class _AdminGroundsScreenState extends State<_AdminGroundsScreen> {
   Widget build(BuildContext context) {
     if (!RolePermissions.canManageGrounds(widget.role)) {
       return const AccessDeniedScreen(feature: 'Ground management');
+    }
+    if (AppScope.of(context).isProduction && _backendGrounds == null) {
+      if (_loadError != null) {
+        return _AdminLoadError(error: _loadError!, onRetry: _loadGrounds);
+      }
+      return const Center(child: CircularProgressIndicator());
     }
     final superAdmin = widget.role == AppRole.superAdmin;
     const categories = ['All', 'Football', 'Tennis', 'Basketball', 'Gym'];
@@ -2691,8 +2976,9 @@ class _GroundEditorScreenState extends State<GroundEditorScreen> {
     super.initState();
     _nameController = TextEditingController(text: widget.ground.name);
     _descriptionController = TextEditingController(
-      text:
-          'A premium ${widget.ground.sport.toLowerCase()} facility with professional-grade equipment, accessible changing rooms, and a welcoming member experience.',
+      text: widget.ground.description.isNotEmpty
+          ? widget.ground.description
+          : 'A premium ${widget.ground.sport.toLowerCase()} facility with professional-grade equipment, accessible changing rooms, and a welcoming member experience.',
     );
     _locationController = TextEditingController(text: widget.ground.location);
     _priceController = TextEditingController(
@@ -2711,14 +2997,43 @@ class _GroundEditorScreenState extends State<GroundEditorScreen> {
 
   Future<void> _save() async {
     setState(() => _saving = true);
-    await Future<void>.delayed(const Duration(milliseconds: 650));
-    if (!mounted) {
-      return;
+    try {
+      final backend = AppScope.of(context);
+      if (backend.isProduction) {
+        final price = double.tryParse(_priceController.text.trim());
+        if (price == null || price < 0) {
+          throw const BackendException('Enter a valid non-negative price.');
+        }
+        await backend.saveVenue(
+          VenueRecord(
+            id: widget.ground.id ?? '',
+            resourceId: widget.ground.resourceId ?? '',
+            serviceId: widget.ground.serviceId ?? '',
+            slug: '',
+            name: _nameController.text.trim(),
+            sport: widget.ground.sport,
+            location: _locationController.text.trim(),
+            timezone: 'Asia/Thimphu',
+            currency: 'BTN',
+            price: price,
+            rating: widget.ground.rating,
+            status: _status.name,
+            description: _descriptionController.text.trim(),
+          ),
+        );
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ground profile saved successfully.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
-    setState(() => _saving = false);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Ground profile saved successfully.')),
-    );
   }
 
   Future<void> _dangerAction(String action) async {
@@ -5056,6 +5371,30 @@ class _AdminSegmentedTabs extends StatelessWidget {
       ),
     );
   }
+}
+
+class _AdminLoadError extends StatelessWidget {
+  const _AdminLoadError({required this.error, required this.onRetry});
+
+  final Object error;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.cloud_off_outlined, size: 44),
+          const SizedBox(height: 12),
+          Text(error.toString(), textAlign: TextAlign.center),
+          const SizedBox(height: 12),
+          FilledButton(onPressed: onRetry, child: const Text('Try again')),
+        ],
+      ),
+    ),
+  );
 }
 
 class _AdminEmptyState extends StatelessWidget {

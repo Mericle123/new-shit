@@ -29,12 +29,14 @@ void main() {
     await tester.tap(find.text('Profile'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Customer accounts\nare coming soon'), findsOneWidget);
+    expect(find.text('Your bookings,\nwherever you play'), findsOneWidget);
     expect(
       find.text('Browse Athletic Commons freely—no account required.'),
       findsOneWidget,
     );
     expect(find.text('Continue exploring'), findsOneWidget);
+    expect(find.text('Create an account'), findsOneWidget);
+    expect(find.text('Sign in'), findsOneWidget);
   });
 
   testWidgets('admin app starts protected and rejects member accounts', (
